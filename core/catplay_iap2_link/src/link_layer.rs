@@ -745,7 +745,7 @@ impl LinkLayer {
 
         // Check if the accessory LSP is acceptable
         // If no: send SYN+ACK with counter offer
-        // If yes: send SYN+ACK with exact copy of accessory offer
+        // If yes: send SYN+ACK with agreed parameters and our own receive limits
         // Save our last offer in state to be referred to when the accessory responds with ACK
         let Some(lsp) = LSPPayload::from_packet(packet) else {
             return;
@@ -762,7 +762,7 @@ impl LinkLayer {
             self.negotiation.set_local_lsp(counter);
             self.negotiation.transition_offering();
         } else {
-            // Acceptable, send SYN+ACK with a copy of the LSP and wait for final ACK
+            // Acceptable, keep our receive limits in SYN+ACK and wait for final ACK
             self.negotiation.note_lsp_accepted_by_us(lsp.clone());
             self.negotiation.set_local_lsp(lsp.clone());
             self.peer_lsp = lsp.clone();

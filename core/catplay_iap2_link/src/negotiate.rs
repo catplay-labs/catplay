@@ -80,7 +80,13 @@ impl Negotiation {
     }
 
     pub fn set_local_lsp(&mut self, lsp: LSPPayload) {
-        self.data_mut().local_lsp = lsp;
+        let local_lsp = &mut self.data_mut().local_lsp;
+        // Receive limits are local capabilities, not negotiated parameters.
+        local_lsp.retransmission_timeout = lsp.retransmission_timeout;
+        local_lsp.ack_timeout = lsp.ack_timeout;
+        local_lsp.max_retransmissions = lsp.max_retransmissions;
+        local_lsp.max_ack = lsp.max_ack;
+        local_lsp.sessions = lsp.sessions;
     }
 
     pub fn negotiation_counter(&self) -> u32 {

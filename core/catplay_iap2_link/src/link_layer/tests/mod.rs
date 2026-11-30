@@ -26,6 +26,38 @@ fn test_client_server_negotiation() {
 }
 
 #[test]
+fn host_receives_packet_larger_than_accessory_receive_limit() {
+    let mut test = ClientsDuplexTest::new();
+    let mut accessory_lsp = LSPPayload::bluetooth();
+    accessory_lsp.max_len = 450;
+    accessory_lsp.max_outgoing = 2;
+    test.client.negotiation = crate::Negotiation::new(accessory_lsp);
+    test.sync();
+
+    assert_eq!(test.server.status(), &LinkStatus::Writable);
+
+    // Issue #71: the HU advertises a 450-byte receive limit, then sends a
+    // 928-byte authentication packet. Its receive limit must not become ours.
+    let payload = vec![0x42; 918];
+    let packet = Packet::new_ack(
+        test.client.own_seq,
+        test.server.own_seq - 1,
+        1, // Control session from LSPPayload::bluetooth().
+        Some(payload.clone()),
+    );
+    assert_eq!(packet.size(), 928);
+    test.server.read(packet.into());
+
+    assert_eq!(test.server.status(), &LinkStatus::Writable);
+    test.sync_server_once();
+    assert_eq!(test.server_recv.pop_front(), Some(payload));
+    assert_eq!(test.server.local_lsp.max_len, 2048);
+    assert_eq!(test.server.peer_lsp.max_len, 450);
+    assert_eq!(test.server.local_lsp.max_outgoing, 5);
+    assert_eq!(test.server.peer_lsp.max_outgoing, 2);
+}
+
+#[test]
 fn reconcile_respects_zero_and_one_frame_budgets() {
     let mut test = ClientsDuplexTest::new();
     test.client_queue.lock().unwrap().clear();
