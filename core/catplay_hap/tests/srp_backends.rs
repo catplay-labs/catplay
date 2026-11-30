@@ -1,9 +1,10 @@
-use catplay_hap::srp::{self, Client, Error, Server, srp_crate};
+use catplay_hap::srp::{self, Client, Error, Server, srp_crate, srp_rust};
 
 fn backends() -> Vec<(Box<dyn Client>, Box<dyn Server>)> {
     #[allow(unused_mut)]
     let mut backends: Vec<(Box<dyn Client>, Box<dyn Server>)> = vec![
         (Box::new(srp_crate::Client::new()), Box::new(srp_crate::Server::new())),
+        (Box::new(srp_rust::Client::new()), Box::new(srp_rust::Server::new())),
         (srp::new_client(), srp::new_server()),
     ];
     #[cfg(feature = "openssl")]
@@ -80,6 +81,11 @@ fn invalid_public_values_preserve_backend_errors() {
                 .is_err()
         );
     }
+    let client: &dyn Client = &srp_rust::Client::new();
+    assert!(matches!(
+        client.process_reply(&[1; 64], b"u", b"p", b"s", &[0]),
+        Err(Error::Rust(_))
+    ));
     let client: &dyn Client = &srp_crate::Client::new();
     assert!(matches!(client.process_reply(&[1; 64], b"u", b"p", b"s", &[0]), Err(Error::Srp(_))));
     #[cfg(feature = "openssl")]

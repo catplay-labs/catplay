@@ -9,6 +9,7 @@ pub use allocated::{new_client, new_server};
 pub mod srp_crate;
 #[cfg(feature = "openssl")]
 pub mod srp_openssl;
+pub mod srp_rust;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -17,6 +18,8 @@ pub enum Error {
     OpenSsl(#[from] openssl::error::ErrorStack),
     #[error(transparent)]
     Srp(#[from] ::srp::AuthError),
+    #[error(transparent)]
+    Rust(#[from] srp_rust::SrpError),
     #[error(transparent)]
     BufferTooSmall(#[from] BufferTooSmall),
 }
