@@ -24,108 +24,14 @@ use crate::{
     tlv::TlvContainer,
 };
 
-#[cfg(feature = "openssl")]
-use super::srp_openssl::{Client as SrpClient, Server as SrpServer};
 use super::tlv::{self, Encodable, Type, Value};
-#[cfg(not(feature = "openssl"))]
-use crate::RingSha512;
-#[cfg(not(feature = "openssl"))]
-type SrpClient = srp::Client<srp::groups::G3072, RingSha512>;
-#[cfg(not(feature = "openssl"))]
-type SrpServer = srp::Server<srp::groups::G3072, RingSha512>;
+use crate::srp;
+
+fn private_ephemeral(bytes: &[u8]) -> Result<&[u8; 64], tlv::Error> {
+    bytes.try_into().map_err(|_| tlv::Error::Authentication)
+}
 
 pub const CARPLAY_MAGIC_PIN: &str = "3939";
-
-#[allow(clippy::needless_return)]
-fn srp_compute_verifier(pin: &str, salt: &[u8]) -> Vec<u8> {
-    #[cfg(feature = "openssl")]
-    {
-        return SrpClient::new()
-            .compute_verifier(b"Pair-Setup", pin.as_bytes(), salt)
-            .expect("OpenSSL SRP verifier computation failed");
-    }
-
-    #[cfg(not(feature = "openssl"))]
-    {
-        SrpClient::new().compute_verifier(b"Pair-Setup", pin.as_bytes(), salt)
-    }
-}
-
-#[allow(clippy::needless_return)]
-fn srp_compute_server_public_ephemeral(b: &[u8], verifier: &[u8]) -> Vec<u8> {
-    #[cfg(feature = "openssl")]
-    {
-        return SrpServer::new()
-            .compute_public_ephemeral(b, verifier)
-            .expect("OpenSSL SRP server public ephemeral computation failed");
-    }
-
-    #[cfg(not(feature = "openssl"))]
-    {
-        SrpServer::new().compute_public_ephemeral(b, verifier)
-    }
-}
-
-#[allow(clippy::needless_return)]
-fn srp_compute_client_public_ephemeral(a: &[u8]) -> Vec<u8> {
-    #[cfg(feature = "openssl")]
-    {
-        return SrpClient::new()
-            .compute_public_ephemeral(a)
-            .expect("OpenSSL SRP client public ephemeral computation failed");
-    }
-
-    #[cfg(not(feature = "openssl"))]
-    {
-        SrpClient::new().compute_public_ephemeral(a)
-    }
-}
-
-#[allow(clippy::needless_return)]
-fn srp_process_server_reply_legacy(b: &[u8], verifier: &[u8], a_pub: &[u8], b_pub: Option<&[u8]>) -> core::result::Result<Vec<u8>, ()> {
-    #[cfg(feature = "openssl")]
-    {
-        let server = SrpServer::new();
-        return match b_pub {
-            Some(b_pub) => server
-                .process_reply_legacy_with_b_pub(b, verifier, a_pub, b_pub)
-                .map(|state| state.key().to_vec())
-                .map_err(|_| ()),
-            None => server
-                .process_reply_legacy(b, verifier, a_pub)
-                .map(|state| state.key().to_vec())
-                .map_err(|_| ()),
-        };
-    }
-
-    #[cfg(not(feature = "openssl"))]
-    {
-        #[allow(deprecated)]
-        SrpServer::new()
-            .process_reply_legacy(b, verifier, a_pub)
-            .map(|state| state.key().to_vec())
-            .map_err(|_| ())
-    }
-}
-
-#[allow(clippy::needless_return)]
-fn srp_process_client_reply(a: &[u8], pin: &str, salt: &[u8], b_pub: &[u8]) -> core::result::Result<Vec<u8>, ()> {
-    #[cfg(feature = "openssl")]
-    {
-        return SrpClient::new()
-            .process_reply(a, b"Pair-Setup", pin.as_bytes(), salt, b_pub)
-            .map(|state| state.key().to_vec())
-            .map_err(|_| ());
-    }
-
-    #[cfg(not(feature = "openssl"))]
-    {
-        SrpClient::new()
-            .process_reply(a, b"Pair-Setup", pin.as_bytes(), salt, b_pub)
-            .map(|state| state.key().to_vec())
-            .map_err(|_| ())
-    }
-}
 
 #[derive(Debug, Clone)]
 enum StepNumber {
@@ -148,7 +54,7 @@ pub enum PairSetup {
         salt: [u8; 16],
         verifier: Vec<u8>,
         b: [u8; 64],
-        b_pub: Vec<u8>, // 384 bytes OR less
+        b_pub: [u8; 384],
     },
     M4 {
         shared_secret: [u8; 64],
@@ -159,7 +65,7 @@ pub enum PairSetup {
         pin: String,
     },
     M3 {
-        a_pub: Vec<u8>, // 384 bytes OR less
+        a_pub: Vec<u8>,
         a_proof: [u8; 64],
         shared_secret: [u8; 64],
     },
@@ -236,12 +142,11 @@ pub struct PairSetupCache<'a> {
     pub b: [u8; 64],
     pub pin: &'a str,
 
-    pub verifier: [u8; 384], // 384 bytes OR less
+    pub verifier: [u8; 384],
     pub verifier_len: usize,
     pub computed_verifier: bool,
 
-    pub b_pub: [u8; 384], // 384 bytes OR less
-    pub b_pub_len: usize,
+    pub b_pub: [u8; 384],
     pub computed_b_pub: bool,
 }
 
@@ -261,7 +166,6 @@ impl<'a> PairSetupCache<'a> {
             verifier_len: 384,
             computed_verifier: false,
             b_pub: [0u8; 384],
-            b_pub_len: 0,
             computed_b_pub: false,
         };
         me.compute_verifier();
@@ -274,7 +178,9 @@ impl<'a> PairSetupCache<'a> {
             return self.verifier[..self.verifier_len].into();
         }
 
-        let verifier = srp_compute_verifier(self.pin, &self.salt);
+        let verifier = srp::new_client()
+            .compute_verifier(b"Pair-Setup", self.pin.as_bytes(), &self.salt)
+            .expect("SRP verifier computation failed");
         self.verifier[..verifier.len()].copy_from_slice(&verifier);
         self.verifier_len = verifier.len();
 
@@ -282,18 +188,19 @@ impl<'a> PairSetupCache<'a> {
         self.verifier[..verifier.len()].into()
     }
 
-    pub fn compute_public_ephemeral(&mut self) -> Vec<u8> {
+    pub fn compute_public_ephemeral(&mut self) -> [u8; 384] {
         if self.computed_b_pub {
-            return self.b_pub[..self.b_pub_len].into();
+            return self.b_pub;
         }
 
         let verifier = self.compute_verifier();
-        let b_pub = srp_compute_server_public_ephemeral(&self.b, &verifier);
-        self.b_pub[..b_pub.len()].copy_from_slice(&b_pub);
-        self.b_pub_len = b_pub.len();
+        let b_pub = srp::new_server()
+            .compute_public_ephemeral(&self.b, &verifier)
+            .expect("SRP server public ephemeral computation failed");
+        self.b_pub = b_pub;
 
         self.computed_b_pub = true;
-        self.b_pub[..b_pub.len()].into()
+        self.b_pub
     }
 }
 
@@ -311,7 +218,6 @@ fn generate_cache() {
     println!("  computed_verifier: true,");
 
     println!("  b_pub: {:?},", cache.b_pub);
-    println!("  b_pub_len: {:?},", cache.b_pub_len);
     println!("  computed_b_pub: true }};");
 }
 
@@ -357,7 +263,6 @@ const CARPLAY_CACHE: PairSetupCache = PairSetupCache {
         86, 52, 181, 162, 50, 106, 100, 198, 47, 96, 13, 148, 7, 108, 125, 222, 46, 177, 177, 244, 210, 115, 30, 77, 107, 207, 62, 77, 230,
         209, 67, 242, 208, 78, 55, 245, 16, 234, 173, 111, 228,
     ],
-    b_pub_len: 384,
     computed_b_pub: true,
 };
 
@@ -402,20 +307,17 @@ impl PairSetup {
         let b = cache.b;
         let verifier = cache.compute_verifier();
         let b_pub = cache.compute_public_ephemeral();
-        // while b_pub.len() < 384 {
-        //     b_pub.push(0);
-        // }
 
         Ok((
             PairSetup::M2 {
                 salt: cache.salt,
                 verifier,
                 b,
-                b_pub: b_pub.clone(),
+                b_pub,
             },
             vec![
                 Value::State(StepNumber::SrpStartResponse as u8),
-                Value::PublicKey(b_pub),
+                Value::PublicKey(b_pub.to_vec()),
                 Value::Salt(cache.salt),
             ],
         ))
@@ -426,7 +328,7 @@ impl PairSetup {
         salt: [u8; 16],
         verifier: Vec<u8>,
         b: [u8; 64],
-        b_pub: Vec<u8>,
+        b_pub: [u8; 384],
         mut decoded: TlvContainer,
     ) -> Result<(PairSetup, tlv::Container), tlv::Error> {
         debug!("pair setup M3: received SRP verify request");
@@ -438,7 +340,9 @@ impl PairSetup {
             .remove(&(Type::Proof as u8))
             .ok_or(tlv::Error::Unknown)?;
 
-        let verifier_key = srp_process_server_reply_legacy(&b, &verifier, &a_pub, Some(&b_pub))
+        let b = private_ephemeral(&b)?;
+        let verifier_key = srp::new_server()
+            .process_reply_legacy(b, &verifier, &a_pub, Some(&b_pub))
             .inspect_err(|e| debug!("pair_setup error at process_reply: {e:?}"))
             .map_err(|_| tlv::Error::Authentication)?;
 
@@ -590,12 +494,14 @@ impl PairSetup {
         //     _ => return Err(tlv::Error::Authentication),
         // };
 
-        let a_pub = srp_compute_client_public_ephemeral(&a);
-        // while a_pub.len() < 384 {
-        //     a_pub.push(0);
-        // }
+        let a = private_ephemeral(&a)?;
+        let a_pub = srp::new_client()
+            .compute_public_ephemeral(a)
+            .map_err(|_| tlv::Error::Authentication)?;
 
-        let verifier_key = srp_process_client_reply(&a, &pin, &salt, &b_pub).map_err(|_| tlv::Error::Authentication)?;
+        let verifier_key = srp::new_client()
+            .process_reply(a, b"Pair-Setup", pin.as_bytes(), &salt, &b_pub)
+            .map_err(|_| tlv::Error::Authentication)?;
 
         let shared_secret = sha512(&verifier_key);
         let a_proof = client_proof(&a_pub, &b_pub, &salt, &shared_secret);
@@ -604,13 +510,13 @@ impl PairSetup {
 
         Ok((
             PairSetup::M3 {
-                a_pub: a_pub.clone(),
+                a_pub: a_pub.to_vec(),
                 a_proof,
                 shared_secret,
             },
             vec![
                 Value::State(StepNumber::SrpVerifyRequest as u8),
-                Value::PublicKey(a_pub),
+                Value::PublicKey(a_pub.to_vec()),
                 Value::Proof(a_proof.to_vec()),
             ],
         ))
@@ -724,60 +630,5 @@ impl PairSetup {
     }
 }
 
-#[cfg(feature = "std")]
-#[test]
-fn test_pair_setup_end_to_end() {
-    use catplay_tracing::logger::setup_test_logger;
-
-    use crate::HomekitStorageFile;
-
-    setup_test_logger(false);
-
-    let storage_controller = &*HomekitStorageFile::memory();
-    let storage_accessory = &*HomekitStorageFile::memory();
-
-    let uuid_controller = storage_controller.device_id();
-    let uuid_accessory = storage_accessory.device_id();
-
-    let (controller, payload_m1) = PairSetup::client(CARPLAY_MAGIC_PIN);
-    let accessory = PairSetup::server(CARPLAY_MAGIC_PIN);
-
-    // --- M1: Controller -> Accessory ---
-    let (accessory, payload_m2) = accessory
-        .handle(storage_accessory, &payload_m1)
-        .expect("accessory M1 failed");
-    // --- M2: Accessory -> Controller ---
-    let (controller, payload_m3) = controller
-        .handle(storage_controller, &payload_m2)
-        .expect("controller M2 failed");
-    // --- M3: Controller -> Accessory ---
-    let (accessory, payload_m4) = accessory
-        .handle(storage_accessory, &payload_m3)
-        .expect("accessory M3 failed");
-    // --- M4: Accessory -> Controller ---
-    let (controller, payload_m5) = controller
-        .handle(storage_controller, &payload_m4)
-        .expect("controller M4 failed");
-
-    // --- M5: Controller -> Accessory ---
-    let (accessory, payload_m6) = accessory
-        .handle(storage_accessory, &payload_m5)
-        .expect("accessory M5 failed");
-    // --- M6: Accessory -> Controller ---
-    let (controller, _) = controller
-        .handle(storage_controller, &payload_m6)
-        .expect("controller M6 failed");
-
-    assert_eq!(
-        accessory,
-        PairSetup::Finished {
-            device_pairing_id: uuid_controller
-        }
-    );
-    assert_eq!(
-        controller,
-        PairSetup::Finished {
-            device_pairing_id: uuid_accessory
-        }
-    )
-}
+#[cfg(all(test, feature = "std"))]
+mod tests;
