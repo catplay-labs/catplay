@@ -655,6 +655,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "catplay_raster"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "catplay_reflect"
 version = "0.1.0"
 dependencies = [
