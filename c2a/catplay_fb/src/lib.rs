@@ -1,5 +1,5 @@
 mod asset_cache;
-mod canvas;
+pub use catplay_raster::{Canvas, RasterCanvas, RasterError};
 mod dirty_rect;
 mod font_renderer;
 mod keyframe_cache_file;
@@ -12,7 +12,6 @@ mod yuv_shadow_buffer;
 pub mod libyuv;
 
 pub use asset_cache::*;
-pub use canvas::*;
 pub use dirty_rect::*;
 pub use font_renderer::*;
 pub use h264::*;

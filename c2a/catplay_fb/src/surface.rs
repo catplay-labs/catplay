@@ -1,12 +1,40 @@
 use std::{mem, ops::Deref};
 
-use crate::{Canvas, DirtyRect, FontPixelSink, PixmanCanvas, ReclaimableVec, ReclaimableVecBuilder, ReclaimableVecError, blend_argb};
+use crate::{Canvas, DirtyRect, FontPixelSink, RasterCanvas, RasterError, ReclaimableVec, ReclaimableVecBuilder, ReclaimableVecError};
+use catplay_raster::RasterLayout;
 use image::{ImageError, ImageResult, imageops::FilterType};
-use pixman::{CreateFailed, FormatCode, Image, Operation};
+
+enum Backing {
+    Owned(Vec<u32>),
+    Reclaimable(ReclaimableVecBuilder),
+}
+
+impl Backing {
+    fn pixels(&self) -> &[u32] {
+        match self {
+            Self::Owned(words) => words,
+            Self::Reclaimable(builder) => {
+                let bytes = builder.as_slice();
+                // mmap data begins at a u32-aligned offset and has initialized
+                // bytes; builders are never discardable until build consumes them.
+                unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / 4) }
+            }
+        }
+    }
+    fn pixels_mut(&mut self) -> &mut [u32] {
+        match self {
+            Self::Owned(words) => words,
+            Self::Reclaimable(builder) => {
+                let len = builder.len() / 4;
+                unsafe { std::slice::from_raw_parts_mut(builder.as_mut_ptr().cast(), len) }
+            }
+        }
+    }
+}
 
 pub struct Surface {
-    pub img: Image<'static, 'static>,
-    reclaimable: Option<ReclaimableVecBuilder>,
+    backing: Backing,
+    stride: usize,
     pub img_bytes: usize,
     pub img_u32s: usize,
     pub width: i32,
@@ -16,19 +44,20 @@ pub struct Surface {
 }
 
 pub struct ReclaimableSurface {
-    img: Image<'static, 'static>,
     backing: ReclaimableVec,
+    layout: RasterLayout,
     pub img_bytes: usize,
     pub img_u32s: usize,
     pub width: i32,
     pub height: i32,
 }
 
+/// A source that can be copied without exposing discardable memory as a slice.
+/// Use Surface::blit_checked to validate both before and after the copy.
 pub trait SurfaceSource {
-    fn pixman_image(&self) -> &Image<'static, 'static>;
+    fn copy_pixels_to(&self, destination: &mut RasterCanvas<'_>, x: u32, y: u32, w: u32, h: u32);
     fn width(&self) -> i32;
     fn height(&self) -> i32;
-
     fn validate_pixels(&self) -> Result<(), ReclaimableVecError> {
         Ok(())
     }
@@ -38,61 +67,38 @@ pub trait SurfaceSource {
 pub enum SurfaceError {
     #[error("reclaimable backing error: {0}")]
     Reclaimable(#[from] ReclaimableVecError),
-    #[error("pixman alloc failed")]
-    Pixman(#[from] CreateFailed),
+    #[error("invalid surface: {0}")]
+    Raster(#[from] RasterError),
     #[error("surface is not backed by reclaimable storage")]
     NotReclaimable,
 }
 
 impl Surface {
-    #[allow(clippy::uninit_vec)]
     pub fn new(width: i32, height: i32) -> Self {
-        assert!(width <= 65535);
-        assert!(height <= 65535);
-
-        let size: usize = width as usize * height as usize;
-        let img_bytes = size * 4;
-        let img = Image::new(FormatCode::A8B8G8R8, width as _, height as _, false /* true */).expect("pixman alloc failed");
-
-        let pen_color = 0;
-        Surface {
-            img,
-            reclaimable: None,
+        let layout = RasterLayout::new(width, height, width.max(0) as usize).expect("invalid surface dimensions");
+        Self {
+            backing: Backing::Owned(vec![0; layout.pixel_count()]),
+            stride: layout.stride(),
+            img_bytes: layout.pixel_count() * 4,
+            img_u32s: layout.pixel_count(),
             width,
             height,
-            img_bytes,
-            img_u32s: img_bytes / 4,
-            pen_color,
+            pen_color: 0,
             dirty: DirtyRect::default(),
         }
     }
 
     pub fn new_reclaimable(width: i32, height: i32) -> Result<Self, SurfaceError> {
-        assert!(width <= 65535);
-        assert!(height <= 65535);
-
-        let size: usize = width as usize * height as usize;
-        let img_bytes = size * 4;
-        let mut reclaimable = ReclaimableVecBuilder::with_capacity(img_bytes)?;
-        reclaimable.set_len(img_bytes)?;
-        let img = unsafe {
-            Image::from_raw_mut(
-                FormatCode::A8B8G8R8,
-                width as _,
-                height as _,
-                reclaimable.as_mut_ptr().cast::<u32>(),
-                width as usize * 4,
-                false,
-            )?
-        };
-
-        Ok(Surface {
-            img,
-            reclaimable: Some(reclaimable),
+        let layout = RasterLayout::new(width, height, width.max(0) as usize)?;
+        let mut builder = ReclaimableVecBuilder::with_capacity(layout.pixel_count() * 4)?;
+        builder.set_len(layout.pixel_count() * 4)?;
+        Ok(Self {
+            backing: Backing::Reclaimable(builder),
+            stride: layout.stride(),
+            img_bytes: layout.pixel_count() * 4,
+            img_u32s: layout.pixel_count(),
             width,
             height,
-            img_bytes,
-            img_u32s: img_bytes / 4,
             pen_color: 0,
             dirty: DirtyRect::default(),
         })
@@ -100,9 +106,7 @@ impl Surface {
 
     pub fn from_image<C: Deref<Target = [u8]>>(img: image::ImageBuffer<image::Rgba<u8>, C>) -> Self {
         let (w, h) = img.dimensions();
-
         let mut me = Self::new(w as _, h as _);
-
         Canvas::as_rgba(&mut me).copy_from_slice(img.as_ref());
         me
     }
@@ -112,146 +116,116 @@ impl Surface {
     }
 
     pub fn resized(&mut self, w: u32, h: u32) -> Surface {
-        let resized = image::imageops::resize(&self.as_image(), w as _, h as _, FilterType::Nearest /*FilterType::Triangle*/);
-        Self::from_image(resized)
+        Self::from_image(image::imageops::resize(&self.as_image(), w, h, FilterType::Nearest))
     }
 
     pub fn into_reclaimable(self) -> Result<ReclaimableSurface, SurfaceError> {
-        let Surface {
-            img,
-            reclaimable,
-            img_bytes,
-            img_u32s,
-            width,
-            height,
-            ..
-        } = self;
-
-        drop(img);
-
-        let mut backing = reclaimable.ok_or(SurfaceError::NotReclaimable)?;
-        backing.set_len(img_bytes)?;
-        let backing = backing.build()?;
-        let img = unsafe {
-            Image::from_raw_mut(
-                FormatCode::A8B8G8R8,
-                width as _,
-                height as _,
-                backing.as_ptr().cast::<u32>().cast_mut(),
-                width as usize * 4,
-                false,
-            )?
+        let layout = RasterLayout::new(self.width, self.height, self.stride)?.check_buffer(self.backing.pixels().len())?;
+        let Backing::Reclaimable(backing) = self.backing else {
+            return Err(SurfaceError::NotReclaimable);
         };
-
         Ok(ReclaimableSurface {
-            img,
-            backing,
-            img_bytes,
-            img_u32s,
-            width,
-            height,
+            backing: backing.build()?,
+            layout,
+            img_bytes: layout.pixel_count() * 4,
+            img_u32s: layout.pixel_count(),
+            width: self.width,
+            height: self.height,
         })
     }
 
-    pub fn canvas(&mut self) -> PixmanCanvas<'_> {
-        PixmanCanvas::new(&mut self.img, self.width, self.height, self.img_bytes)
+    pub fn canvas(&mut self) -> RasterCanvas<'_> {
+        RasterCanvas::new(self.backing.pixels_mut(), self.width, self.height, self.stride).expect("invalid surface layout")
     }
 
     pub fn save_surface(&mut self, path: &str) -> ImageResult<()> {
-        let img: image::ImageBuffer<image::Rgba<u8>, _> =
-            image::ImageBuffer::from_raw(self.width as _, self.height as _, Canvas::as_rgba(self)).expect("invalid buffer");
-
-        img.save(path)
+        self.as_image().save(path)
     }
 
+    /// CRC failure after copying leaves destination contents unspecified; callers
+    /// must discard that draw. Validation does not pin reclaimable source pages.
     pub fn blit_checked<S: SurfaceSource>(&mut self, other: &S, x: u32, y: u32, w: u32, h: u32) -> Result<(), ReclaimableVecError> {
         other.validate_pixels()?;
-        self.img.composite(
-            Operation::Src,
-            other.pixman_image(),
-            None,
-            (0, 0),
-            (0, 0),
-            (x as i16, y as i16),
-            (w as u16, h as u16),
-        );
+        other.copy_pixels_to(&mut self.canvas(), x, y, w, h);
         other.validate_pixels()
     }
 
     pub fn set_pen_color(&mut self, argb: u32) {
         self.pen_color = argb;
     }
-
     pub fn add_dirty(&mut self, dirty: DirtyRect) {
         self.dirty.merge(dirty)
     }
-
     pub fn take_dirty(&mut self) -> DirtyRect {
         mem::take(&mut self.dirty)
     }
 }
 
 impl SurfaceSource for Surface {
-    #[inline(always)]
-    fn pixman_image(&self) -> &Image<'static, 'static> {
-        &self.img
+    fn copy_pixels_to(&self, dst: &mut RasterCanvas<'_>, x: u32, y: u32, w: u32, h: u32) {
+        dst.blit_region(self, 0, 0, x, y, w, h);
     }
-
-    #[inline(always)]
     fn width(&self) -> i32 {
         self.width
     }
-
-    #[inline(always)]
     fn height(&self) -> i32 {
         self.height
     }
 }
 
-impl Canvas for Surface {
-    #[inline(always)]
+impl SurfaceSource for ReclaimableSurface {
+    fn copy_pixels_to(&self, dst: &mut RasterCanvas<'_>, x: u32, y: u32, w: u32, h: u32) {
+        // No Rust reference to immutable, discardable storage is created. The
+        // private layout remains valid even if public metadata is edited.
+        unsafe {
+            dst.copy_from_raw(self.backing.as_ptr().cast(), self.layout, 0, 0, x, y, w, h);
+        }
+    }
     fn width(&self) -> i32 {
         self.width
     }
-
-    #[inline(always)]
     fn height(&self) -> i32 {
         self.height
     }
+    fn validate_pixels(&self) -> Result<(), ReclaimableVecError> {
+        self.validate()
+    }
+}
 
-    #[inline(always)]
+impl Canvas for Surface {
+    fn width(&self) -> i32 {
+        self.width
+    }
+    fn height(&self) -> i32 {
+        self.height
+    }
+    fn stride(&self) -> usize {
+        self.stride
+    }
     fn img_bytes(&self) -> usize {
-        self.img_bytes
+        self.backing.pixels().len() * 4
     }
-
-    #[inline(always)]
     fn img_u32s(&self) -> usize {
-        self.img_u32s
+        self.backing.pixels().len()
     }
-
     fn rgba(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.img.data() as *const u8, self.img_bytes) }
+        let words = self.backing.pixels();
+        unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4) }
     }
-
     fn rgba_u32(&self) -> &[u32] {
-        unsafe { std::slice::from_raw_parts(self.img.data(), self.img_u32s) }
+        self.backing.pixels()
     }
-
     fn as_rgba(&mut self) -> &mut [u8] {
         self.canvas().into_rgba()
     }
-
     fn as_rgba_u32(&mut self) -> &mut [u32] {
         self.canvas().into_rgba_u32()
     }
-
     fn fill(&mut self, rgba: u32) {
         self.canvas().fill(rgba);
     }
-
-    fn blit_region<C: Canvas>(&mut self, other: &C, src_x: u32, src_y: u32, dst_x: u32, dst_y: u32, w: u32, h: u32) {
-        self.canvas()
-            .blit_region(other, src_x, src_y, dst_x, dst_y, w, h);
+    fn blit_region<C: Canvas>(&mut self, other: &C, sx: u32, sy: u32, dx: u32, dy: u32, w: u32, h: u32) {
+        self.canvas().blit_region(other, sx, sy, dx, dy, w, h);
     }
 }
 
@@ -280,27 +254,6 @@ impl ReclaimableSurface {
             image::ImageBuffer::from_raw(self.width as _, self.height as _, rgba).expect("invalid buffer");
 
         img.save(path).map_err(SurfaceSaveError::Image)
-    }
-}
-
-impl SurfaceSource for ReclaimableSurface {
-    #[inline(always)]
-    fn pixman_image(&self) -> &Image<'static, 'static> {
-        &self.img
-    }
-
-    #[inline(always)]
-    fn width(&self) -> i32 {
-        self.width
-    }
-
-    #[inline(always)]
-    fn height(&self) -> i32 {
-        self.height
-    }
-
-    fn validate_pixels(&self) -> Result<(), ReclaimableVecError> {
-        self.validate()
     }
 }
 
@@ -363,4 +316,90 @@ mod tests {
 
         assert_eq!(Canvas::as_rgba(&mut dst), &[11, 22, 33, 44]);
     }
+    #[test]
+    fn corrupt_reclaimable_source_is_rejected_before_destination_changes() {
+        let mut src = Surface::new_reclaimable(1, 1).unwrap();
+        src.as_rgba_u32()[0] = 123;
+        let src = src.into_reclaimable().unwrap();
+        unsafe {
+            src.backing.as_ptr().cast_mut().write(0);
+        }
+        let mut dst = Surface::new(1, 1);
+        dst.as_rgba_u32()[0] = 456;
+        assert!(matches!(dst.blit_checked(&src, 0, 0, 1, 1), Err(ReclaimableVecError::Gone)));
+        assert_eq!(dst.rgba_u32(), &[456]);
+    }
+
+    #[test]
+    fn source_corruption_after_copy_is_reported() {
+        struct CorruptAfterCopy(ReclaimableSurface);
+        impl SurfaceSource for CorruptAfterCopy {
+            fn width(&self) -> i32 {
+                self.0.width
+            }
+            fn height(&self) -> i32 {
+                self.0.height
+            }
+            fn validate_pixels(&self) -> Result<(), ReclaimableVecError> {
+                self.0.validate()
+            }
+            fn copy_pixels_to(&self, dst: &mut RasterCanvas<'_>, x: u32, y: u32, w: u32, h: u32) {
+                self.0.copy_pixels_to(dst, x, y, w, h);
+                unsafe {
+                    self.0.backing.as_ptr().cast_mut().write(0);
+                }
+            }
+        }
+        let mut src = Surface::new_reclaimable(1, 1).unwrap();
+        src.as_rgba_u32()[0] = 123;
+        let src = CorruptAfterCopy(src.into_reclaimable().unwrap());
+        let mut dst = Surface::new(1, 1);
+        assert!(matches!(dst.blit_checked(&src, 0, 0, 1, 1), Err(ReclaimableVecError::Gone)));
+        assert_eq!(dst.rgba_u32(), &[123]);
+    }
+
+    #[test]
+    fn font_pixels_outside_right_edge_do_not_wrap() {
+        let mut dst = Surface::new(2, 2);
+        dst.set_pen_color(0x00ffffff);
+        assert!(!dst.blend_pixel(2, 0, 255));
+        assert_eq!(dst.rgba_u32(), &[0; 4]);
+        assert!(dst.blend_pixel(1, 1, 255));
+        assert_eq!(dst.rgba_u32(), &[0, 0, 0, 0xffffffff]);
+    }
+    #[test]
+    fn font_blend_preserves_existing_word_arithmetic() {
+        let mut dst = Surface::new(1, 1);
+        dst.as_rgba_u32()[0] = 0x80204060;
+        dst.set_pen_color(0x00402010);
+        assert!(dst.blend_pixel(0, 0, 128));
+        assert_eq!(dst.rgba_u32(), &[0xbf302f37]);
+        assert_eq!(dst.rgba(), &0xbf302f37u32.to_ne_bytes());
+    }
+}
+
+#[inline(always)]
+fn blend_argb(dst: u32, src: u32) -> u32 {
+    let sa = (src >> 24) & 0xFF;
+    if sa == 0 {
+        return dst;
+    }
+
+    let inv = 255 - sa;
+
+    let sr = (src >> 16) & 0xFF;
+    let sg = (src >> 8) & 0xFF;
+    let sb = src & 0xFF;
+
+    let dr = (dst >> 16) & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let db = dst & 0xFF;
+    let da = (dst >> 24) & 0xFF;
+
+    let r = (sr * sa + dr * inv) / 255;
+    let g = (sg * sa + dg * inv) / 255;
+    let b = (sb * sa + db * inv) / 255;
+    let a = sa + (da * inv) / 255;
+
+    (a << 24) | (r << 16) | (g << 8) | b
 }

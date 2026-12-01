@@ -4,12 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+catplay_raster = { path = "../catplay_raster" }
 catplay_tracing = { path = "../../core/catplay_tracing" }
 catplay_tracing_macro = { path = "../../core/catplay_tracing_macro" }
 
 ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
 image = { version = "0.25.9", default-features = false, features = ["png"] }
-pixman = { version = "0.2.1", features = ["sync"] }
 
 log = "0.4.29"
 bytes = "1.11.0"
