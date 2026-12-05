@@ -1203,6 +1203,10 @@ mod tests {
             width: 800,
             height: 480,
             respect_timestamps: false,
+            view_area: [
+                Value64::from_f32(100.5, 21.25).serialize(),
+                Value64::from_f32(600.75, 280.5).serialize(),
+            ],
         };
 
         let mut encoded = BytesMut::new();
@@ -1217,6 +1221,18 @@ mod tests {
                 .unwrap(),
             config
         );
+
+        let view_area = [
+            Value64::from_f32(100.5, 21.25),
+            Value64::from_f32(600.75, 280.5),
+        ];
+        let relayed = ScreenFrame::config(
+            &decoded_config_frame
+                .config_decode(config.video_latency)
+                .unwrap(),
+        );
+        assert_eq!(relayed.header.params[3].serialize(), view_area[0].serialize());
+        assert_eq!(relayed.header.params[4].serialize(), view_area[1].serialize());
 
         let annexb = BytesMut::from(&[0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21][..]);
         let pts = Instant::now();

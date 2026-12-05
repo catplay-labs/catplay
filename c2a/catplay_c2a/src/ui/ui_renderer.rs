@@ -133,6 +133,7 @@ impl UiRenderer {
                 width: self.width as _,
                 height: self.height as _,
                 respect_timestamps: true,
+                view_area: [[0; 8]; 2],
             }),
             nal_offsets: Some(vec![NalChunk {
                 prefix_start: 0,
@@ -225,6 +226,7 @@ impl UiRenderer {
                 width: self.width as _,
                 height: self.height as _,
                 respect_timestamps: true,
+                view_area: [[0; 8]; 2],
             }),
             nal_offsets: Some(vec![NalChunk {
                 prefix_start: 0,
