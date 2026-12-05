@@ -150,3 +150,9 @@ plist_struct! {
         pub url: Option<String>,
     }
 }
+
+plist_struct! {
+    pub struct CommandSuggestUI {
+        pub urls: Vec<String>,
+    }
+}

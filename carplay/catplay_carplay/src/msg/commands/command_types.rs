@@ -24,6 +24,7 @@ pub enum CommandType {
     IApSendMessage,
     ChangeMapZoomLevel,
     ShowUI,
+    SuggestUI,
     // updateVehicleInformation
     // flushAudio
     // performHapticFeedback
@@ -69,6 +70,7 @@ impl FromStr for CommandType {
             "changeMapZoomLevel" => CommandType::ChangeMapZoomLevel,
 
             "showUI" => CommandType::ShowUI,
+            "suggestUI" => CommandType::SuggestUI,
             _ => return Err(()),
         };
         Ok(ret)
@@ -79,6 +81,7 @@ impl AsRef<str> for CommandType {
     fn as_ref(&self) -> &'static str {
         match self {
             CommandType::ShowUI => "showUI",
+            CommandType::SuggestUI => "suggestUI",
             CommandType::DuckAudio => "duckAudio",
             CommandType::UnduckAudio => "unduckAudio",
             CommandType::DisableBluetooth => "disableBluetooth",
@@ -100,7 +103,8 @@ impl AsRef<str> for CommandType {
 impl CommandType {
     pub fn direction(&self) -> CommandDirection {
         match self {
-            CommandType::DuckAudio
+            CommandType::SuggestUI
+            | CommandType::DuckAudio
             | CommandType::UnduckAudio
             | CommandType::DisableBluetooth
             | CommandType::ModesChanged

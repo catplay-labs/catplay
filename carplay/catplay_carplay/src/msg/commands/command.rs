@@ -9,7 +9,7 @@ use crate::{
     msg::{
         CommandChangeMapZoomLevel, CommandDisableBluetooth, CommandDuckAudio, CommandForceKeyFrame, CommandHidSendReport,
         CommandHidSetInputMode, CommandIApSendMessage, CommandModesChanged, CommandRequestSiri, CommandRequestUI, CommandSetLimitedUI,
-        CommandSetNightMode, CommandShowUI, CommandType, CommandUnduckAudio,
+        CommandSetNightMode, CommandShowUI, CommandSuggestUI, CommandType, CommandUnduckAudio,
     },
     rtsp_frame::RtspString,
 };
@@ -32,6 +32,7 @@ pub enum Command {
     SetNightMode(CommandSetNightMode),
     SetLimitedUI(CommandSetLimitedUI),
     ShowUI(CommandShowUI),
+    SuggestUI(CommandSuggestUI),
     ChangeMapZoomLevel(CommandChangeMapZoomLevel),
 
     IApSendMessage(CommandIApSendMessage),
@@ -53,6 +54,7 @@ impl Command {
             Command::SetNightMode(_) => CommandType::SetNightMode,
             Command::SetLimitedUI(_) => CommandType::SetLimitedUI,
             Command::ShowUI(_) => CommandType::ShowUI,
+            Command::SuggestUI(_) => CommandType::SuggestUI,
             Command::ChangeMapZoomLevel(_) => CommandType::ChangeMapZoomLevel,
             Command::IApSendMessage(_) => CommandType::IApSendMessage,
         }
@@ -125,6 +127,7 @@ impl Serialize for Command {
             Command::SetNightMode(data) => map.serialize_entry("params", data)?,
             Command::SetLimitedUI(data) => map.serialize_entry("params", data)?,
             Command::ShowUI(data) => map.serialize_entry("params", data)?,
+            Command::SuggestUI(data) => map.serialize_entry("params", data)?,
             Command::ChangeMapZoomLevel(data) => map.serialize_entry("params", data)?,
             Command::IApSendMessage(data) => map.serialize_entry("params", data)?,
         }
@@ -167,6 +170,7 @@ impl<'de> Deserialize<'de> for Command {
             CommandType::SetNightMode => from_value(&from_nested(&mut map)?).map(Command::SetNightMode),
             CommandType::SetLimitedUI => from_value(&from_nested(&mut map)?).map(Command::SetLimitedUI),
             CommandType::ShowUI => from_value(&from_nested(&mut map)?).map(Command::ShowUI),
+            CommandType::SuggestUI => from_value(&from_nested(&mut map)?).map(Command::SuggestUI),
             CommandType::ChangeMapZoomLevel => from_value(&from_nested(&mut map)?).map(Command::ChangeMapZoomLevel),
             CommandType::IApSendMessage => from_value(&from_nested(&mut map)?).map(Command::IApSendMessage),
             CommandType::HidSendReport => from_value(&from_flat(map)).map(Command::HidSendReport),
@@ -185,7 +189,7 @@ struct CommandRawTypeRef {
 mod tests {
     use catplay_plist::{Dictionary, Value, from_bytes, to_writer_binary};
 
-    use crate::msg::{Command, CommandChangeMapZoomLevel, CommandForceKeyFrame, CommandRequestUI, CommandShowUI};
+    use crate::msg::{Command, CommandChangeMapZoomLevel, CommandForceKeyFrame, CommandRequestUI, CommandShowUI, CommandSuggestUI};
 
     #[test]
     fn test_serialize_payload_direct_hid() {
@@ -355,6 +359,20 @@ mod tests {
                 Command::ShowUI(CommandShowUI {
                     uuid: "display".into(),
                     url: url.map(String::from),
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn suggest_ui_wire_format() {
+        for urls in [vec![], vec!["maps:/car/instrumentcluster", "maps:/car/instrumentcluster/map"]] {
+            let params = Dictionary::from_iter([("urls", Value::Array(urls.iter().map(|url| Value::from(*url)).collect()))]);
+            assert_command_wire(
+                "suggestUI",
+                params,
+                Command::SuggestUI(CommandSuggestUI {
+                    urls: urls.into_iter().map(String::from).collect(),
                 }),
             );
         }
