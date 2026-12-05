@@ -9,7 +9,7 @@ use crate::{
     msg::{
         CommandChangeMapZoomLevel, CommandDisableBluetooth, CommandDuckAudio, CommandForceKeyFrame, CommandHidSendReport,
         CommandHidSetInputMode, CommandIApSendMessage, CommandModesChanged, CommandRequestSiri, CommandRequestUI, CommandSetLimitedUI,
-        CommandSetNightMode, CommandShowUI, CommandSuggestUI, CommandType, CommandUnduckAudio,
+        CommandSetNightMode, CommandShowUI, CommandSuggestUI, CommandType, CommandUnduckAudio, CommandUpdateViewArea,
     },
     rtsp_frame::RtspString,
 };
@@ -33,6 +33,7 @@ pub enum Command {
     SetLimitedUI(CommandSetLimitedUI),
     ShowUI(CommandShowUI),
     SuggestUI(CommandSuggestUI),
+    UpdateViewArea(CommandUpdateViewArea),
     ChangeMapZoomLevel(CommandChangeMapZoomLevel),
 
     IApSendMessage(CommandIApSendMessage),
@@ -55,6 +56,7 @@ impl Command {
             Command::SetLimitedUI(_) => CommandType::SetLimitedUI,
             Command::ShowUI(_) => CommandType::ShowUI,
             Command::SuggestUI(_) => CommandType::SuggestUI,
+            Command::UpdateViewArea(_) => CommandType::UpdateViewArea,
             Command::ChangeMapZoomLevel(_) => CommandType::ChangeMapZoomLevel,
             Command::IApSendMessage(_) => CommandType::IApSendMessage,
         }
@@ -128,6 +130,7 @@ impl Serialize for Command {
             Command::SetLimitedUI(data) => map.serialize_entry("params", data)?,
             Command::ShowUI(data) => map.serialize_entry("params", data)?,
             Command::SuggestUI(data) => map.serialize_entry("params", data)?,
+            Command::UpdateViewArea(data) => map.serialize_entry("params", data)?,
             Command::ChangeMapZoomLevel(data) => map.serialize_entry("params", data)?,
             Command::IApSendMessage(data) => map.serialize_entry("params", data)?,
         }
@@ -171,6 +174,7 @@ impl<'de> Deserialize<'de> for Command {
             CommandType::SetLimitedUI => from_value(&from_nested(&mut map)?).map(Command::SetLimitedUI),
             CommandType::ShowUI => from_value(&from_nested(&mut map)?).map(Command::ShowUI),
             CommandType::SuggestUI => from_value(&from_nested(&mut map)?).map(Command::SuggestUI),
+            CommandType::UpdateViewArea => from_value(&from_nested(&mut map)?).map(Command::UpdateViewArea),
             CommandType::ChangeMapZoomLevel => from_value(&from_nested(&mut map)?).map(Command::ChangeMapZoomLevel),
             CommandType::IApSendMessage => from_value(&from_nested(&mut map)?).map(Command::IApSendMessage),
             CommandType::HidSendReport => from_value(&from_flat(map)).map(Command::HidSendReport),
@@ -189,7 +193,9 @@ struct CommandRawTypeRef {
 mod tests {
     use catplay_plist::{Dictionary, Value, from_bytes, to_writer_binary};
 
-    use crate::msg::{Command, CommandChangeMapZoomLevel, CommandForceKeyFrame, CommandRequestUI, CommandShowUI, CommandSuggestUI};
+    use crate::msg::{
+        Command, CommandChangeMapZoomLevel, CommandForceKeyFrame, CommandRequestUI, CommandShowUI, CommandSuggestUI, CommandUpdateViewArea,
+    };
 
     #[test]
     fn test_serialize_payload_direct_hid() {
@@ -373,6 +379,33 @@ mod tests {
                 params,
                 Command::SuggestUI(CommandSuggestUI {
                     urls: urls.into_iter().map(String::from).collect(),
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn update_view_area_wire_format() {
+        for (index, duration, adjacent) in [(0u32, 0u32, Some(vec![])), (2, 250, Some(vec![1u32, 3])), (1, 0, None)] {
+            let mut params = Dictionary::from_iter([
+                ("uuid", Value::from("display")),
+                ("viewAreaIndex", Value::from(index)),
+                ("animationDurationMillis", Value::from(duration)),
+            ]);
+            if let Some(areas) = &adjacent {
+                params.insert(
+                    "adjacentViewAreas".into(),
+                    Value::Array(areas.iter().copied().map(Value::from).collect()),
+                );
+            }
+            assert_command_wire(
+                "updateViewArea",
+                params,
+                Command::UpdateViewArea(CommandUpdateViewArea {
+                    uuid: "display".into(),
+                    view_area_index: index,
+                    animation_duration_millis: duration,
+                    adjacent_view_areas: adjacent,
                 }),
             );
         }

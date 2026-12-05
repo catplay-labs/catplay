@@ -156,3 +156,12 @@ plist_struct! {
         pub urls: Vec<String>,
     }
 }
+
+plist_struct! {
+    pub struct CommandUpdateViewArea {
+        pub uuid: String,
+        pub view_area_index: u32,
+        pub animation_duration_millis: u32,
+        pub adjacent_view_areas: Option<Vec<u32>>,
+    }
+}

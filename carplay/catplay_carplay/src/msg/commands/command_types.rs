@@ -25,13 +25,13 @@ pub enum CommandType {
     ChangeMapZoomLevel,
     ShowUI,
     SuggestUI,
+    UpdateViewArea,
     // updateVehicleInformation
     // flushAudio
     // performHapticFeedback
     // hidSetReport
     // updateDisplayPanels
     // updateVocoderInfo
-    // updateViewArea
     // changeUIContext
     // uiAppearanceUpdate
     // mapAppearanceUpdate
@@ -71,6 +71,7 @@ impl FromStr for CommandType {
 
             "showUI" => CommandType::ShowUI,
             "suggestUI" => CommandType::SuggestUI,
+            "updateViewArea" => CommandType::UpdateViewArea,
             _ => return Err(()),
         };
         Ok(ret)
@@ -82,6 +83,7 @@ impl AsRef<str> for CommandType {
         match self {
             CommandType::ShowUI => "showUI",
             CommandType::SuggestUI => "suggestUI",
+            CommandType::UpdateViewArea => "updateViewArea",
             CommandType::DuckAudio => "duckAudio",
             CommandType::UnduckAudio => "unduckAudio",
             CommandType::DisableBluetooth => "disableBluetooth",
@@ -110,7 +112,8 @@ impl CommandType {
             | CommandType::ModesChanged
             | CommandType::HidSetInputMode => CommandDirection::FromDevice,
 
-            CommandType::ShowUI
+            CommandType::UpdateViewArea
+            | CommandType::ShowUI
             | CommandType::ChangeModes
             | CommandType::ForceKeyFrame
             | CommandType::HidSendReport
