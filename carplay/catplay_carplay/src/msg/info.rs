@@ -8,7 +8,9 @@ use serde::Deserialize;
 
 plist_struct! {
     pub struct InfoMessage {
-       pub qualifier: Option<Vec<String>>
+        pub qualifier: Option<Vec<String>>,
+        #[serde(rename = "altScreenURLs")]
+        pub alt_screen_urls: Option<Vec<String>>,
     }
 }
 
@@ -277,6 +279,33 @@ mod audio_format_tests {
 mod display_tests {
     use super::*;
     use catplay_plist::{Dictionary, Value, from_bytes, to_writer_binary};
+
+    #[test]
+    fn info_request_round_trips_alt_screen_urls() {
+        for urls in [
+            None,
+            Some(vec![]),
+            Some(vec!["maps:/car/instrumentcluster", "maps:/car/instrumentcluster/map"]),
+        ] {
+            let mut fields = Dictionary::new();
+            if let Some(values) = &urls {
+                fields.insert(
+                    "altScreenURLs".into(),
+                    Value::Array(values.iter().map(|url| Value::from(*url)).collect()),
+                );
+            }
+            let mut wire = Vec::new();
+            to_writer_binary(&mut wire, &fields).unwrap();
+            let request: InfoMessage = from_bytes(&wire).unwrap();
+            assert_eq!(
+                request.alt_screen_urls,
+                urls.map(|values| values.into_iter().map(String::from).collect())
+            );
+            wire.clear();
+            to_writer_binary(&mut wire, &request).unwrap();
+            assert_eq!(from_bytes::<Value>(&wire).unwrap(), Value::Dictionary(fields));
+        }
+    }
 
     #[test]
     fn info_response_preserves_zero_primary_input_device_on_main_and_alt_displays() {
