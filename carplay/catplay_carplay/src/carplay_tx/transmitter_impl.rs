@@ -1,7 +1,7 @@
 use catplay_tokio::TcpHelper;
-use catplay_util::{AsyncShutdown, EventReconciler, EventSleeper, deadline, mpsc, spawn_fork};
+use catplay_util::{AsyncShutdown, Deadline, EventReconciler, EventSleeper, mpsc, spawn_fork};
 use futures::{FutureExt, StreamExt};
-use log::{debug, info, trace, warn};
+use log::{debug, info};
 use std::time::{Duration, Instant};
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     },
     cipher::AirPlayStreamEncryption,
     events::CommandPending,
-    msg::{AudioFormat, AudioType, Command, FeedbackPayload, Setup, StreamDescriptionAudio, StreamDescriptionScreen, StreamType},
+    msg::{AudioFormat, AudioType, Command, Setup, StreamDescriptionAudio, StreamDescriptionScreen, StreamType},
     rtp::RtpReceiver,
     rtsp_frame::{RtspError, RtspFuture, RtspResult},
     screen::tx::{ScreenTransmitProxy, ScreenTransmitSession},
@@ -20,9 +20,7 @@ use crate::{
 
 #[derive(EventSleeper, EventReconciler, AsyncShutdown)]
 #[reconcile_error(AirPlayTransmitterSessionError)]
-#[reconcile_func(send_feedback)]
 #[reconcile_func(reconcile)]
-#[sleep(deadline(self.next_feedback))]
 pub struct AirPlayTransmitterImpl {
     #[sleep]
     #[reconcile]
@@ -38,7 +36,9 @@ pub struct AirPlayTransmitterImpl {
     teardown_queue_tx: mpsc::UnboundedSender<StreamType>,
     teardown_error: Option<RtspError>,
 
-    next_feedback: Instant,
+    last_feedback: Instant,
+    #[sleep]
+    next_feedback: Deadline,
 }
 
 #[derive(EventSleeper, EventReconciler, AsyncShutdown)]
@@ -65,6 +65,12 @@ struct MediaStreams {
     alt_audio: StreamState<RtpReceiver>,
 }
 
+impl MediaStreams {
+    fn is_idle(&self) -> bool {
+        !self.main_audio.is_connected() && !self.alt_audio.is_connected() && !self.screen.is_connected() && !self.alt_screen.is_connected()
+    }
+}
+
 impl Default for MediaStreams {
     fn default() -> Self {
         Self {
@@ -79,18 +85,26 @@ impl Default for MediaStreams {
 
 impl AirPlayTransmitterImpl {
     const TCP_CONN_TIMEOUT_SCREEN: Duration = Duration::from_millis(2000);
-    const FEEDBACK_INTERVAL: Duration = Duration::from_millis(1000);
+    const ACTIVE_FEEDBACK_INTERVAL: Duration = Duration::from_secs(1);
+    const IDLE_FEEDBACK_INTERVAL: Duration = Duration::from_secs(10);
 
     pub fn new(streams: AirPlayTransmitterBootstrapStreams) -> Self {
         let (teardown_queue_tx, teardown_queue) = mpsc::unbounded();
 
+        let now = Instant::now();
+        let next_feedback = if streams.keep_alive.is_some() {
+            Deadline::Never
+        } else {
+            Deadline::SleepUntil(now + Self::IDLE_FEEDBACK_INTERVAL)
+        };
         Self {
             streams,
             media: MediaStreams::default(),
             teardown_queue,
             teardown_queue_tx,
             teardown_error: Default::default(),
-            next_feedback: Instant::now(),
+            last_feedback: now,
+            next_feedback,
         }
     }
 
@@ -151,21 +165,7 @@ impl AirPlayTransmitterImpl {
     }
 
     pub async fn is_idle(&mut self) -> bool {
-        let media = &mut self.media;
-
-        for stream in [&mut media.main_audio, &mut media.alt_audio] {
-            if stream.is_connected() {
-                return false;
-            }
-        }
-
-        for stream in [&mut media.screen, &mut media.alt_screen] {
-            if stream.is_connected() {
-                return false;
-            }
-        }
-
-        true
+        self.media.is_idle()
     }
 
     fn find_audio_stream(s: &mut MediaStreams, stream_type: StreamType) -> Option<&mut StreamState<RtpReceiver>> {
@@ -282,6 +282,7 @@ impl AirPlayTransmitterImpl {
         )?;
 
         stream.connect(rtp, latency);
+        self.schedule_active_feedback();
         Ok(guard)
     }
 
@@ -385,46 +386,44 @@ impl AirPlayTransmitterImpl {
         Self::find_screen_stream(&mut self.media, stream_type)
             .ok_or(RtspError::ProtocolViolation("not a screen stream type"))?
             .connect_with_uuid(socket, latency, display_uuid);
+        self.schedule_active_feedback();
 
         Ok(guard)
     }
 
-    fn handle_feedback_payload(&mut self, payload: FeedbackPayload) {
-        warn!("Stream feedback: {payload:?}");
+    fn schedule_active_feedback(&mut self) {
+        if let Deadline::SleepUntil(next) = &mut self.next_feedback {
+            *next = self.last_feedback + Self::ACTIVE_FEEDBACK_INTERVAL;
+        }
     }
 
-    async fn send_feedback(&mut self) -> Result<(), AirPlayTransmitterSessionError> {
-        let now = Instant::now();
-
-        if now < self.next_feedback {
-            return Ok(());
+    fn feedback_due(&mut self, now: Instant) -> bool {
+        let Deadline::SleepUntil(next) = &mut self.next_feedback else {
+            return false;
+        };
+        let interval = if self.media.is_idle() {
+            Self::IDLE_FEEDBACK_INTERVAL
+        } else {
+            Self::ACTIVE_FEEDBACK_INTERVAL
+        };
+        *next = self.last_feedback + interval;
+        if now < *next {
+            return false;
         }
+        self.last_feedback = now;
+        *next = now + interval;
+        true
+    }
 
-        self.next_feedback = now + Self::FEEDBACK_INTERVAL;
-
-        if self.is_idle().await {
-            return Ok(());
+    fn send_feedback(&mut self) {
+        if self.feedback_due(Instant::now()) {
+            debug!("Sending /feedback");
+            self.streams.client.as_ref().unwrap().feedback_throwaway();
         }
-
-        debug!("Sending /feedback");
-
-        match self
-            .streams
-            .client
-            .as_ref()
-            .unwrap()
-            .feedback_payload()
-            .await
-        {
-            Ok(Some(payload)) => self.handle_feedback_payload(payload),
-            Ok(None) => trace!("Received /feedback without payload"),
-            Err(err) => warn!("Failed to fetch /feedback payload: {err:?}"),
-        }
-
-        Ok(())
     }
 
     async fn reconcile(&mut self) -> Result<(), AirPlayTransmitterSessionError> {
+        self.send_feedback();
         if let Some(err) = self.teardown_error.as_ref() {
             return Err(AirPlayTransmitterSessionError::Teardown(err.clone()));
         }
@@ -443,5 +442,70 @@ impl AirPlayTransmitterImpl {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn feedback_deadline_tracks_stream_activity() {
+        for keep_alive_low_power in [false, true] {
+            let streams = AirPlayTransmitterBootstrapStreams {
+                info: Some(crate::msg::InfoMessageResponse {
+                    keep_alive_low_power,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut tx = AirPlayTransmitterImpl::new(streams);
+            let addr = "127.0.0.1:0".parse().unwrap();
+            let audio = RtpReceiver::new_tx(addr, addr, AirPlayStreamEncryption::Unconfigured, &mut Default::default(), None).unwrap();
+
+            let start = tx.last_feedback;
+            tx.media.alt_audio.connect(audio, Duration::ZERO);
+            assert!(tx.feedback_due(start + Duration::from_secs(1)));
+
+            let (audio, latency, _) = tx.media.alt_audio.take().unwrap();
+            for seconds in [11, 21, 31, 41] {
+                let due = start + Duration::from_secs(seconds);
+                assert!(!tx.feedback_due(due - Duration::from_millis(1)));
+                assert!(matches!(tx.next_feedback, Deadline::SleepUntil(next) if next == due));
+                assert!(tx.feedback_due(due));
+            }
+
+            tx.media.alt_audio.connect(audio, latency);
+            assert!(tx.feedback_due(start + Duration::from_secs(42)));
+            assert!(matches!(tx.next_feedback, Deadline::SleepUntil(next) if next == start + Duration::from_secs(43)));
+            assert!(!tx.feedback_due(start + Duration::from_secs(42)));
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_keep_alive_disables_feedback_even_without_low_power_flag() {
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = peer.local_addr().unwrap();
+        for keep_alive_low_power in [false, true] {
+            let (udp, _, _) = catplay_tokio::UdpHelper::connect(addr, crate::keep_alive::KeepAliveClient::new()).unwrap();
+            let streams = AirPlayTransmitterBootstrapStreams {
+                keep_alive: Some(udp),
+                info: Some(crate::msg::InfoMessageResponse {
+                    keep_alive_low_power,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut tx = AirPlayTransmitterImpl::new(streams);
+            let later = tx.last_feedback + Duration::from_secs(60);
+            assert!(matches!(tx.next_feedback, Deadline::Never));
+            assert!(!tx.feedback_due(later));
+
+            let audio = RtpReceiver::new_tx(addr, addr, AirPlayStreamEncryption::Unconfigured, &mut Default::default(), None).unwrap();
+            tx.media.alt_audio.connect(audio, Duration::ZERO);
+            tx.schedule_active_feedback();
+            assert!(matches!(tx.next_feedback, Deadline::Never));
+            assert!(!tx.feedback_due(later));
+        }
     }
 }
