@@ -143,3 +143,10 @@ plist_struct! {
         pub uuid: String
     }
 }
+
+plist_struct! {
+    pub struct CommandShowUI {
+        pub uuid: String,
+        pub url: Option<String>,
+    }
+}

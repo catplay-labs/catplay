@@ -9,7 +9,7 @@ use crate::{
     msg::{
         CommandChangeMapZoomLevel, CommandDisableBluetooth, CommandDuckAudio, CommandForceKeyFrame, CommandHidSendReport,
         CommandHidSetInputMode, CommandIApSendMessage, CommandModesChanged, CommandRequestSiri, CommandRequestUI, CommandSetLimitedUI,
-        CommandSetNightMode, CommandType, CommandUnduckAudio,
+        CommandSetNightMode, CommandShowUI, CommandType, CommandUnduckAudio,
     },
     rtsp_frame::RtspString,
 };
@@ -31,6 +31,7 @@ pub enum Command {
     RequestUI(CommandRequestUI),
     SetNightMode(CommandSetNightMode),
     SetLimitedUI(CommandSetLimitedUI),
+    ShowUI(CommandShowUI),
     ChangeMapZoomLevel(CommandChangeMapZoomLevel),
 
     IApSendMessage(CommandIApSendMessage),
@@ -51,6 +52,7 @@ impl Command {
             Command::RequestUI(_) => CommandType::RequestUI,
             Command::SetNightMode(_) => CommandType::SetNightMode,
             Command::SetLimitedUI(_) => CommandType::SetLimitedUI,
+            Command::ShowUI(_) => CommandType::ShowUI,
             Command::ChangeMapZoomLevel(_) => CommandType::ChangeMapZoomLevel,
             Command::IApSendMessage(_) => CommandType::IApSendMessage,
         }
@@ -122,6 +124,7 @@ impl Serialize for Command {
             Command::RequestUI(data) => map.serialize_entry("params", data)?,
             Command::SetNightMode(data) => map.serialize_entry("params", data)?,
             Command::SetLimitedUI(data) => map.serialize_entry("params", data)?,
+            Command::ShowUI(data) => map.serialize_entry("params", data)?,
             Command::ChangeMapZoomLevel(data) => map.serialize_entry("params", data)?,
             Command::IApSendMessage(data) => map.serialize_entry("params", data)?,
         }
@@ -145,7 +148,9 @@ impl<'de> Deserialize<'de> for Command {
             .map_err(|_| serde::de::Error::custom(format!("unknown AirPlay command type: {command_type}")))?;
 
         let from_nested = |map: &mut Dictionary| -> Result<Value, D::Error> {
-            Ok(map.remove("params").unwrap_or_else(|| Value::Dictionary(Dictionary::new())))
+            Ok(map
+                .remove("params")
+                .unwrap_or_else(|| Value::Dictionary(Dictionary::new())))
         };
         let from_flat = |map: Dictionary| -> Value { Value::Dictionary(map) };
 
@@ -161,6 +166,7 @@ impl<'de> Deserialize<'de> for Command {
             CommandType::RequestUI => from_value(&from_nested(&mut map)?).map(Command::RequestUI),
             CommandType::SetNightMode => from_value(&from_nested(&mut map)?).map(Command::SetNightMode),
             CommandType::SetLimitedUI => from_value(&from_nested(&mut map)?).map(Command::SetLimitedUI),
+            CommandType::ShowUI => from_value(&from_nested(&mut map)?).map(Command::ShowUI),
             CommandType::ChangeMapZoomLevel => from_value(&from_nested(&mut map)?).map(Command::ChangeMapZoomLevel),
             CommandType::IApSendMessage => from_value(&from_nested(&mut map)?).map(Command::IApSendMessage),
             CommandType::HidSendReport => from_value(&from_flat(map)).map(Command::HidSendReport),
@@ -179,7 +185,7 @@ struct CommandRawTypeRef {
 mod tests {
     use catplay_plist::{Dictionary, Value, from_bytes, to_writer_binary};
 
-    use crate::msg::{Command, CommandChangeMapZoomLevel, CommandForceKeyFrame, CommandRequestUI};
+    use crate::msg::{Command, CommandChangeMapZoomLevel, CommandForceKeyFrame, CommandRequestUI, CommandShowUI};
 
     #[test]
     fn test_serialize_payload_direct_hid() {
@@ -324,5 +330,33 @@ mod tests {
             .serialize()
             .unwrap();
         assert_eq!(from_bytes::<Value>(&payload).unwrap(), command.into());
+    }
+    fn assert_command_wire(name: &str, params: Dictionary, expected: Command) {
+        let fields = Dictionary::from_iter([("type", Value::from(name)), ("params", Value::Dictionary(params))]);
+        let mut wire = Vec::new();
+        to_writer_binary(&mut wire, &fields).unwrap();
+        assert_eq!(Command::deserialize(&wire).unwrap(), expected);
+        assert_eq!(
+            from_bytes::<Value>(&expected.serialize().unwrap()).unwrap(),
+            Value::Dictionary(fields)
+        );
+    }
+
+    #[test]
+    fn show_ui_wire_format() {
+        for url in [None, Some("maps:/car/instrumentcluster")] {
+            let mut params = Dictionary::from_iter([("uuid", Value::from("display"))]);
+            if let Some(url) = url {
+                params.insert("url".into(), url.into());
+            }
+            assert_command_wire(
+                "showUI",
+                params,
+                Command::ShowUI(CommandShowUI {
+                    uuid: "display".into(),
+                    url: url.map(String::from),
+                }),
+            );
+        }
     }
 }
