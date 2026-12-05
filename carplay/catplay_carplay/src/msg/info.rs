@@ -132,6 +132,7 @@ plist_struct! {
 plist_struct! {
     pub struct Display {
         pub edid: Option<PlistByteArray>,
+        #[serde(default)]
         pub features: DisplayFeature,
         #[serde(rename = "maxFPS")]
         pub max_fps: Option<u32>,

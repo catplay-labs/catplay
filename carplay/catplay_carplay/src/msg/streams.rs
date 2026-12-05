@@ -11,13 +11,13 @@ plist_enum_repr! {
         MainAudio = 100,
         AltAudio = 101,
         MainHighAudio = 102,
+        BufferedAudio = 103,
         Screen = 110,
 
         // Modern CarPlay
         /// Secondary display, such as an instrument cluster (requires the `altScreen` controller feature).
         AltScreen = 111,
-        /*BufferedAudio = 103,
-        AuxOutAudio = 106,
+        /*AuxOutAudio = 106,
         AuxInAudio = 107,
         MainAudioWithRedundancy = 104,
         AltAudioWithRedundancy = 105,
