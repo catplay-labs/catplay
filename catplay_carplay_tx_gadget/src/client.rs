@@ -314,7 +314,7 @@ impl Reconcilable for CarPlayUsbClientGadget {
         }
 
         if let Some(ctrl_server) = self.ctrl_server.as_mut()
-            && let Some(invite) = ctrl_server.pop_invite()
+            && let Some(invite) = ctrl_server.pop_invite(matches!(*_status, CarPlayUsbClientGadgetStatus::WaitingForInvite))
         {
             match *_status {
                 CarPlayUsbClientGadgetStatus::WaitingForInvite => {

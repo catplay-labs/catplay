@@ -32,7 +32,10 @@ pub struct CarPlayCtrlServer {
     car_cache: BonjourLiveCache<AirPlayBonjourEntry>,
     #[sleep]
     notify: Notify,
-    had_first_invite: bool,
+    // Self-invite timing (see pop_invite)
+    car_seen_at: Option<std::time::Instant>,
+    last_self_invite: Option<std::time::Instant>,
+    self_invites: u32,
 }
 
 #[derive(Default)]
@@ -93,7 +96,9 @@ impl CarPlayCtrlServer {
             car_cache,
             iface: iface.into(),
             notify: Notify::new(),
-            had_first_invite: false,
+            car_seen_at: None,
+            last_self_invite: None,
+            self_invites: 0,
         })
     }
 
@@ -139,7 +144,8 @@ impl CarPlayCtrlServer {
         self.notify.notify();
     }
 
-    pub fn pop_invite(&mut self) -> Option<BonjourCached<AirPlayBonjourEntry>> {
+    /// `waiting`: the car side is waiting for an invite right now (only then may we invite ourselves).
+    pub fn pop_invite(&mut self, waiting: bool) -> Option<BonjourCached<AirPlayBonjourEntry>> {
         if let Some(invite) = self.invite_rx.take() {
             self.process_invite(invite);
         }
@@ -152,21 +158,28 @@ impl CarPlayCtrlServer {
                 );
                 self.invite_status.pending.replace(car.1.clone());
                 self.invite_status.cache_miss = false;
-            } else if !car
-                .1
-                .entry
-                .data
-                .features
-                .contains(AirPlayFeature::CARPLAY_CONTROL)
-                && !self.had_first_invite
-                && self.invite_status.pending.is_none()
-            {
-                warn!(
-                    "Legacy headunit without CARPLAY_CONTROL flag, inviting self (only once per session): {:?}",
-                    car.1.entry
-                );
-                self.invite_status.pending.replace(car.1.clone());
-                self.had_first_invite = true;
+            } else {
+                // Some head units never send their own invite even though they advertise CARPLAY_CONTROL, and the
+                // flag itself can come and go (a Jeep Wrangler's Bonjour TXT record is sometimes empty at first).
+                // Previously we only self-invited once per session and only without the flag, so CarPlay never
+                // started on those runs. Now: invite ourselves at once for a car without the flag, after 0.5 s of
+                // silence for a car with it, and again every 3 s while the car side is still waiting.
+                let now = std::time::Instant::now();
+                let seen = *self.car_seen_at.get_or_insert(now);
+                let legacy = !car.1.entry.data.features.contains(AirPlayFeature::CARPLAY_CONTROL);
+                let due = legacy || now.duration_since(seen) >= std::time::Duration::from_millis(500);
+                let ready = self.last_self_invite.is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(3));
+                if waiting && due && ready && self.invite_status.pending.is_none() {
+                    self.self_invites += 1;
+                    warn!(
+                        "Inviting self (attempt {}, car {} CARPLAY_CONTROL): {:?}",
+                        self.self_invites,
+                        if legacy { "without" } else { "with" },
+                        car.1.entry
+                    );
+                    self.invite_status.pending.replace(car.1.clone());
+                    self.last_self_invite = Some(now);
+                }
             }
         }
 

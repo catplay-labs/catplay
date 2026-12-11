@@ -86,17 +86,16 @@ impl Default for MediaStreams {
 impl AirPlayTransmitterImpl {
     const TCP_CONN_TIMEOUT_SCREEN: Duration = Duration::from_millis(2000);
     const ACTIVE_FEEDBACK_INTERVAL: Duration = Duration::from_secs(1);
-    const IDLE_FEEDBACK_INTERVAL: Duration = Duration::from_secs(10);
+    // iPhones send /feedback every 2 s; some head units drop the session when it stays quiet longer.
+    const IDLE_FEEDBACK_INTERVAL: Duration = Duration::from_secs(2);
 
     pub fn new(streams: AirPlayTransmitterBootstrapStreams) -> Self {
         let (teardown_queue_tx, teardown_queue) = mpsc::unbounded();
 
         let now = Instant::now();
-        let next_feedback = if streams.keep_alive.is_some() {
-            Deadline::Never
-        } else {
-            Deadline::SleepUntil(now + Self::IDLE_FEEDBACK_INTERVAL)
-        };
+        // Keep sending /feedback even when the car offers a UDP keep-alive port: a Jeep Wrangler
+        // (Uconnect, QNX) closes the RTSP session after ~30 s when it only receives the UDP keep-alives.
+        let next_feedback = Deadline::SleepUntil(now + Self::IDLE_FEEDBACK_INTERVAL);
         Self {
             streams,
             media: MediaStreams::default(),
