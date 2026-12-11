@@ -32,7 +32,10 @@ pub struct ScreenProxy {
 }
 
 impl ScreenProxy {
-    const FRAME_CONSUMED_TIMEOUT: Duration = Duration::from_millis(500);
+    // Was 500 ms. On a slow single-core board (i.MX6ULL) the consumer can be busy ~1 s right when the first iPhone
+    // picture arrives together with the music; the 500 ms limit then closed the iPhone screen link for good (car
+    // screen blank, audio playing). The limit only guards against a shutdown deadlock, so 5 s is plenty.
+    const FRAME_CONSUMED_TIMEOUT: Duration = Duration::from_secs(5);
 
     pub fn new(handle: AirPlayReceiverHandleRef) -> (Self, mpsc::UnboundedReceiver<ScreenProxyOp>) {
         let channel = mpsc::unbounded();
@@ -77,8 +80,14 @@ impl ScreenReceiverSink for ScreenProxy {
             })
             .is_ok()
         {
+            let waited_from = std::time::Instant::now();
             match timeout(Self::FRAME_CONSUMED_TIMEOUT, os.1).await {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => {
+                    let waited = waited_from.elapsed();
+                    if waited >= Duration::from_millis(300) {
+                        warn!("ScreenProxy frame consumer slow: {} ms (picture link kept)", waited.as_millis());
+                    }
+                }
                 Ok(Err(_)) => {
                     warn!("ScreenProxy frame consumer dropped without ack");
                     return Err(RtspError::Closed);
