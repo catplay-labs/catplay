@@ -70,6 +70,13 @@ impl OverlayManager {
 
     pub fn set_car_peer(&mut self, lazy_screen: TeardownGuard<ScreenTransmitProxy>) {
         self.lazy_screen.replace(lazy_screen);
+        // A new car screen stream (e.g. after the reverse camera hands the screen back) only accepts a keyframe
+        // first. On a still CarPlay screen the iPhone may send nothing new on its own, leaving the car screen blank
+        // while audio plays, so ask it for a keyframe now.
+        if let Some(iphone) = self.iphone_peer.as_mut() {
+            info!("Car screen stream set up: asking the iPhone for a keyframe");
+            iphone.request_keyframe();
+        }
     }
 
     pub fn drop_car_peer(&mut self) -> Option<TeardownGuard<ScreenTransmitProxy>> {
