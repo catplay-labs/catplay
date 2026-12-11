@@ -188,9 +188,11 @@ impl Reconcilable for ProdGadget {
     }
 
     async fn render(&mut self, prev: LocalStatus, update: Instant) -> LocalStatus {
+        // Car side (tx) first: its steps are quick, while the phone side (rx) can sit for seconds in Bluetooth
+        // start-up; with rx first, the car's CarPlay offer could go unanswered.
+        let _ = self.tx.reconcile().await;
         let _ = self.rx.reconcile().await;
         // let _ = self.rx_usb.reconcile().await;
-        let _ = self.tx.reconcile().await;
 
         let Ok(_status) = prev.as_ref() else {
             let err = prev.err().unwrap();
