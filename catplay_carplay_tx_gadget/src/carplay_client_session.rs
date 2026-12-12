@@ -2,11 +2,11 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use catplay_csm::{
-    decoder::{AsCsmPacket, CsmFlag, CsmPacketBox, CsmPacketId, CsmPacketUtil},
+    decoder::{AsCsmPacket, CsmFlag, CsmPacked, CsmPacketBox, CsmPacketId, CsmPacketUtil},
     files::FileTransferSetupMetaType,
     msg::*,
 };
-use catplay_iap2_client::{CsmClientHandleRef, CsmSession, CsmSessionResult};
+use catplay_iap2_client::{CsmClientHandleRef, CsmSession, CsmSessionError, CsmSessionResult};
 use catplay_lingo::{
     CommandKey, Iap1Message, lingo_0x0 as general,
     lingos::{LingoMessage, lingo_0x3 as display, lingo_0x4 as extended, lingo_0xa as audio},
@@ -18,8 +18,18 @@ use log::{debug, warn};
 #[derive(Default)]
 pub struct CarPlayClientSession {
     id: IdentificationInformation,
+    rejected_start_session: bool,
     start: Option<Instant>,
     artwork_tx: Option<u8>,
+}
+
+fn rejected_ids(declared: &[u16], unsupported: &[u16]) -> Option<CsmPacked<u16>> {
+    let ids: Vec<_> = unsupported
+        .iter()
+        .copied()
+        .filter(|id| declared.contains(id))
+        .collect();
+    (!ids.is_empty()).then(|| ids.into())
 }
 
 impl CarPlayClientSession {
@@ -700,17 +710,25 @@ impl CsmSession for CarPlayClientSession {
         }
         warn!("-> Incoming packet @ {:?}: {:?}", Instant::now() - self.start.unwrap(), packet);
 
-        if let Some(_id) = IdentificationInformation::cast(&packet) {
-            self.id = _id.clone();
-            let supports_modern_carplay =
-                IdentificationInformation::unpack_ids(&_id.messages_sent_by_accessory).contains(&CarPlayStartSession::PACKET_ID);
-            debug!("Identification accepted! Modern CarPlay: {supports_modern_carplay}");
-
-            if supports_modern_carplay {
-                // TODO
-                // _handle.send(&CarPlayAvailability::default())?;
+        if let Some(id) = IdentificationInformation::cast(&packet) {
+            if id.wants_tx(CarPlayStartSession::PACKET_ID) {
+                if self.rejected_start_session {
+                    return Err(CsmSessionError::Session(
+                        "Accessory still advertises CarPlayStartSession after rejection".into(),
+                    ));
+                }
+                let rejection = IdentificationRejected {
+                    messages_sent_by_accessory: rejected_ids(&id.messages_sent_by_accessory, &[CarPlayStartSession::PACKET_ID]),
+                    messages_received_from_device: rejected_ids(&id.messages_received_from_device, &[CarPlayAvailability::PACKET_ID]),
+                    ..Default::default()
+                };
+                self.send(&rejection, &_handle)?;
+                self.rejected_start_session = true;
+                return Ok(());
             }
 
+            self.rejected_start_session = false;
+            self.id = id.clone();
             self.send(&IdentificationAccepted::default(), &_handle)?;
             self.send(&RequestAuthenticationCertificate::default(), &_handle)?;
 
@@ -961,6 +979,7 @@ mod legacy_tests {
         downgrade: bool,
         remote: CsmRemote,
         csm_count: Mutex<usize>,
+        identification: Mutex<Vec<Vec<u8>>>,
         communications: Mutex<Vec<CommunicationsUpdate>>,
         authentication_challenge_lengths: Mutex<Vec<usize>>,
         lingo: Mutex<Vec<Outgoing>>,
@@ -976,6 +995,7 @@ mod legacy_tests {
                 downgrade,
                 remote: CsmRemote::usb_gadget(),
                 csm_count: Mutex::new(0),
+                identification: Mutex::new(Vec::new()),
                 communications: Mutex::new(Vec::new()),
                 authentication_challenge_lengths: Mutex::new(Vec::new()),
                 lingo: Mutex::new(Vec::new()),
@@ -1010,6 +1030,19 @@ mod legacy_tests {
             }
         }
         fn send(&self, packet: &dyn AsCsmPacket) -> CsmSessionResult<()> {
+            if packet.as_csm().cast::<IdentificationRejected>().is_some()
+                || packet.as_csm().cast::<IdentificationAccepted>().is_some()
+                || packet
+                    .as_csm()
+                    .cast::<RequestAuthenticationCertificate>()
+                    .is_some()
+            {
+                let registry = catplay_csm::decoder::CsmPacketRegistry::static_registry();
+                self.identification
+                    .lock()
+                    .unwrap()
+                    .push(registry.encode(packet).unwrap());
+            }
             if let Some(update) = packet.as_csm().cast::<CommunicationsUpdate>() {
                 self.communications.lock().unwrap().push(update.clone());
             }
@@ -1056,6 +1089,56 @@ mod legacy_tests {
             None
         }
         fn send_file(&self, _: u8, _: u16, _: &[u8], _: Vec<u8>) {}
+    }
+
+    fn identify(session: &mut CarPlayClientSession, handle: &Arc<Handle>, tx: &[u16], rx: &[u16]) -> CsmSessionResult<()> {
+        let id = IdentificationInformation {
+            messages_sent_by_accessory: tx.into(),
+            messages_received_from_device: rx.into(),
+            ..Default::default()
+        };
+        futures::executor::block_on(session.respond(id.into(), handle.clone()))
+    }
+
+    #[test]
+    fn reject_session_start_then_authenticate_revised_identification() {
+        let mut session = CarPlayClientSession::default();
+        let handle = Handle::new(false);
+        identify(&mut session, &handle, &[0x4301, 0x4303], &[0x4302, 0x4300]).unwrap();
+        assert_eq!(*handle.csm_count.lock().unwrap(), 1);
+        assert!(!session.id.wants_tx(0x4301));
+        assert_eq!(
+            &handle.identification.lock().unwrap()[0][4..],
+            &[0x1d, 3, 0, 6, 0, 6, 0x43, 1, 0, 6, 0, 7, 0x43, 0]
+        );
+
+        identify(&mut session, &handle, &[0x4303], &[0x4302]).unwrap();
+        assert!(session.id.wants_tx(0x4303));
+        let replies = handle.identification.lock().unwrap();
+        assert_eq!(&replies[1][4..], &[0x1d, 2]);
+        assert_eq!(&replies[2][4..], &[0xaa, 0]);
+    }
+
+    #[test]
+    fn omit_undeclared_availability_and_stop_after_one_rejection() {
+        let mut session = CarPlayClientSession::default();
+        let handle = Handle::new(false);
+        identify(&mut session, &handle, &[0x4301, 0x4300], &[0x4302]).unwrap();
+        assert_eq!(&handle.identification.lock().unwrap()[0][4..], &[0x1d, 3, 0, 6, 0, 6, 0x43, 1]);
+        assert!(identify(&mut session, &handle, &[0x4301, 0x4300], &[0x4302]).is_err());
+        assert_eq!(*handle.csm_count.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn accept_accessories_without_session_start() {
+        for rx in [&[][..], &[0x4300]] {
+            let mut session = CarPlayClientSession::default();
+            let handle = Handle::new(false);
+            identify(&mut session, &handle, &[], rx).unwrap();
+            let replies = handle.identification.lock().unwrap();
+            assert_eq!(&replies[0][4..], &[0x1d, 2]);
+            assert_eq!(&replies[1][4..], &[0xaa, 0]);
+        }
     }
 
     fn communications_reply(request: StartCommunicationsUpdates) -> CommunicationsUpdate {
