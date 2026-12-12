@@ -392,27 +392,24 @@ impl AirPlayTransmitterImpl {
     }
 
     fn schedule_active_feedback(&mut self) {
-        if let Deadline::SleepUntil(next) = &mut self.next_feedback {
-            *next = self.last_feedback + Self::ACTIVE_FEEDBACK_INTERVAL;
-        }
+        self.next_feedback = Deadline::SleepUntil(self.last_feedback + Self::ACTIVE_FEEDBACK_INTERVAL);
     }
 
     fn feedback_due(&mut self, now: Instant) -> bool {
-        let Deadline::SleepUntil(next) = &mut self.next_feedback else {
-            return false;
-        };
-        let interval = if self.media.is_idle() {
-            Self::IDLE_FEEDBACK_INTERVAL
-        } else {
+        let interval = if !self.media.is_idle() {
             Self::ACTIVE_FEEDBACK_INTERVAL
-        };
-        *next = self.last_feedback + interval;
-        if now < *next {
+        } else if self.streams.keep_alive.is_some() {
+            self.next_feedback = Deadline::Never;
             return false;
+        } else {
+            Self::IDLE_FEEDBACK_INTERVAL
+        };
+        let due = now >= self.last_feedback + interval;
+        if due {
+            self.last_feedback = now;
         }
-        self.last_feedback = now;
-        *next = now + interval;
-        true
+        self.next_feedback = Deadline::SleepUntil(self.last_feedback + interval);
+        due
     }
 
     fn send_feedback(&mut self) {
@@ -423,7 +420,6 @@ impl AirPlayTransmitterImpl {
     }
 
     async fn reconcile(&mut self) -> Result<(), AirPlayTransmitterSessionError> {
-        self.send_feedback();
         if let Some(err) = self.teardown_error.as_ref() {
             return Err(AirPlayTransmitterSessionError::Teardown(err.clone()));
         }
@@ -432,6 +428,8 @@ impl AirPlayTransmitterImpl {
             self.teardown_error.replace(err.clone());
             return Err(AirPlayTransmitterSessionError::Teardown(err));
         }
+
+        self.send_feedback();
 
         // Only consume one command per reconcile() to ensure fairness
         if self.media.command_pending.is_none()
@@ -483,7 +481,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn udp_keep_alive_disables_feedback_even_without_low_power_flag() {
+    async fn udp_keep_alive_suppresses_feedback_only_while_idle() {
         let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let addr = peer.local_addr().unwrap();
         for keep_alive_low_power in [false, true] {
@@ -497,15 +495,29 @@ mod tests {
                 ..Default::default()
             };
             let mut tx = AirPlayTransmitterImpl::new(streams);
-            let later = tx.last_feedback + Duration::from_secs(60);
+            let active = tx.last_feedback + Duration::from_secs(60);
             assert!(matches!(tx.next_feedback, Deadline::Never));
-            assert!(!tx.feedback_due(later));
+            assert!(!tx.feedback_due(active));
 
-            let audio = RtpReceiver::new_tx(addr, addr, AirPlayStreamEncryption::Unconfigured, &mut Default::default(), None).unwrap();
-            tx.media.alt_audio.connect(audio, Duration::ZERO);
+            let audio = || RtpReceiver::new_tx(addr, addr, AirPlayStreamEncryption::Unconfigured, &mut Default::default(), None).unwrap();
+            tx.media.main_audio.connect(audio(), Duration::ZERO);
             tx.schedule_active_feedback();
+            assert!(matches!(tx.next_feedback, Deadline::SleepUntil(_)));
+            assert!(tx.feedback_due(active));
+
+            tx.media.alt_audio.connect(audio(), Duration::ZERO);
+            tx.schedule_active_feedback();
+            tx.media.main_audio.take().unwrap();
+            assert!(!tx.feedback_due(active + Duration::from_millis(999)));
+            assert!(tx.feedback_due(active + Duration::from_secs(1)));
+
+            let (stream, latency, _) = tx.media.alt_audio.take().unwrap();
+            assert!(!tx.feedback_due(active + Duration::from_secs(2)));
             assert!(matches!(tx.next_feedback, Deadline::Never));
-            assert!(!tx.feedback_due(later));
+
+            tx.media.alt_audio.connect(stream, latency);
+            tx.schedule_active_feedback();
+            assert!(tx.feedback_due(active + Duration::from_secs(3)));
         }
     }
 }
