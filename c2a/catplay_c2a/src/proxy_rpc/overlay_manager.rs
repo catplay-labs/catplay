@@ -9,7 +9,9 @@ use catplay_carplay::{
     screen::tx::{ScreenTransmitError, ScreenTransmitProxy, ScreenTransmitSink},
     video::EncodedVideoFrame,
 };
-use catplay_util::{EventReconciler, EventSleeper, EventToken, deadline, event_select, futures_xordered::FuturesOrdered, mpsc};
+use catplay_util::{
+    Deadline, EventReconciler, EventSleeper, EventToken, deadline, deadline_after, event_select, futures_xordered::FuturesOrdered, mpsc,
+};
 use futures::{FutureExt, future::BoxFuture};
 use log::{debug, error, info, warn};
 use std::{
@@ -19,6 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::task::spawn_blocking;
+
+const OVERLAY_REPEAT: Duration = Duration::from_millis(500);
 
 pub struct OverlayManager {
     width: u32,
@@ -31,6 +35,7 @@ pub struct OverlayManager {
     overlay_render_queue: FuturesOrdered<BoxFuture<'static, UiResult<EncodedVideoFrame>>>,
     overlay_current: Option<UiState>,
     overlay_last_keyframe: Option<EncodedVideoFrame>,
+    next_overlay_repeat: Deadline,
 
     iphone_peer: Option<AirPlayReceiverHandleRef>,
 
@@ -55,6 +60,7 @@ impl OverlayManager {
             overlay_render_queue: Default::default(),
             overlay_current: None,
             overlay_last_keyframe: None,
+            next_overlay_repeat: Deadline::Never,
 
             iphone_peer: None,
 
@@ -80,6 +86,7 @@ impl OverlayManager {
     }
 
     pub fn drop_car_peer(&mut self) -> Option<TeardownGuard<ScreenTransmitProxy>> {
+        self.next_overlay_repeat = Deadline::Never;
         self.lazy_screen.take()
     }
 
@@ -111,6 +118,7 @@ impl OverlayManager {
     fn reset_overlay(&mut self) {
         self.overlay_current.take();
         self.overlay_last_keyframe.take();
+        self.next_overlay_repeat = Deadline::Never;
 
         if let Some(iphone) = self.iphone_peer.as_mut() {
             iphone.request_keyframe();
@@ -164,11 +172,13 @@ impl OverlayManager {
             return;
         };
 
+        let rendered = self.overlay_render_queue.take();
         if self.overlay_current.is_some()
+            && !matches!(rendered, Some(Ok(_)))
+            && (lazy_screen.needs_keyframe() || matches!(self.next_overlay_repeat, Deadline::SleepUntil(at) if at <= Instant::now()))
             && let Some(mut keyframe) = self.overlay_last_keyframe.clone()
-            && lazy_screen.needs_keyframe()
         {
-            warn!("Repeating overlay keyframe");
+            self.next_overlay_repeat = deadline_after(OVERLAY_REPEAT);
             keyframe.pts = (Instant::now() + Duration::from_millis(75)).into();
 
             if let Err((err, _)) = lazy_screen.push_frame(keyframe).await {
@@ -178,7 +188,7 @@ impl OverlayManager {
         }
 
         // TODO dont use push_frame.await; queue instead
-        match self.overlay_render_queue.take() {
+        match rendered {
             Some(Ok(mut frame)) => match self.overlay_current.is_some() {
                 false => {
                     warn!("Dropped rendered overlay frame, because overlay is already disabled by now");
@@ -186,6 +196,7 @@ impl OverlayManager {
                 true => {
                     frame.pts = (Instant::now() + Duration::from_millis(75)).into();
                     self.overlay_last_keyframe.replace(frame.clone());
+                    self.next_overlay_repeat = deadline_after(OVERLAY_REPEAT);
 
                     if let Err((err, _)) = lazy_screen.push_frame(frame).await {
                         warn!("Sink rejected UI frame?: {err}");
@@ -288,6 +299,7 @@ impl OverlayManager {
             && let Some(mut last) = self.overlay_last_keyframe.clone()
         {
             warn!("Force keyframe: overlay frame");
+            self.next_overlay_repeat = deadline_after(OVERLAY_REPEAT);
             last.pts = (Instant::now() + Duration::from_millis(75)).into();
             let _ = a.push_frame(last.clone()).now_or_never();
         }
@@ -300,6 +312,7 @@ impl EventSleeper for OverlayManager {
             self.policy,
             self.overlay_render_queue,
             self.iphone_screen_rx,
+            self.next_overlay_repeat,
             deadline(Instant::now() + Duration::from_millis(200))
         )
     }
