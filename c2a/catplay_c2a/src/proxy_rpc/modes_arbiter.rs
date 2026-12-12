@@ -156,12 +156,12 @@ impl ModesArbiter {
     }
 
     pub fn on_peer_modes_changed(&mut self, modes: &ModesChanged) {
-        self.mark_dirty();
-
         if !self.inflight_peer_change_modes.is_empty() {
             self.pending_peer_modes_changed.push_back(modes.clone());
             return;
         }
+
+        self.mark_dirty();
 
         let accepted = self.accepted_peer_change_modes.pop_front();
         self.apply_peer_modes(modes, accepted.as_ref());
