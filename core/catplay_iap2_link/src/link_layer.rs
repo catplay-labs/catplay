@@ -924,6 +924,21 @@ impl LinkLayer {
             trace!(target: self.logger, "Received packet sized {} vs limit {}", packet.size(), self.local_lsp.max_len);
         }
 
+        // Some head units (seen on GWM/Harman "GWMV2HH") replay a stale data packet from their
+        // previous iAP2 session right after DETECT, before sending SYN. As a host we must not
+        // treat that packet as part of link negotiation: accepting its plain ACK would move us
+        // to Writable without ever answering the SYN, and the accessory then retries SYN until
+        // it gives up and power-cycles the port.
+        if self.server
+            && matches!(self.status, LinkStatus::Detecting | LinkStatus::Negotiating)
+            && self.peer_seq.is_none()
+            && !packet.header.control.is_syn()
+            && !packet.header.control.is_syn_ack()
+        {
+            debug!(target: self.logger, "Host ignored pre-SYN packet seq={:?}", packet.header.seq);
+            return;
+        }
+
         if self.server && self.status == LinkStatus::Detecting {
             self.change_state(LinkStatus::Negotiating);
         }
