@@ -1,81 +1,59 @@
 <img src="./c2a/catplay_c2a/assets/logo_hires.png" alt="CatPlay" width="300">
 
-# CatPlay
-
 English · [简体中文](README.zh-CN.md)
 
-[CatPlay](https://github.com/catplay-labs/catplay) implements both sides of CarPlay in Rust. It can transmit or receive over USB or Wi-Fi and Bluetooth. Its AirPlay, HomeKit, MFi and iAP2 implementations work with embedded Linux without a CarPlay SDK.
+# CatPlay (CarLife / LY2872 Fork)
 
-The upstream author started CatPlay after experiencing frequent problems with a Carlinkit adapter. The project's **Carplay2Air** application lets an iPhone use wireless CarPlay with a car that only offers wired CarPlay. CatPlay runs on adapters with an Apple MFi chip and uses custom Yocto-based firmware.
+[CatPlay](https://github.com/catplay-labs/catplay) implements both the transmitter and receiver sides of CarPlay in Rust, supporting wired USB as well as wireless Wi-Fi and Bluetooth connections. It provides its own AirPlay, HomeKit, MFi, and iAP2 protocol stacks for embedded Linux without relying on a proprietary CarPlay SDK. Its bundled **Carplay2Air** application runs on low-cost adapters with an Apple MFi chip using custom Yocto-based firmware to add wireless CarPlay to cars that only support wired CarPlay.
 
-## Choose the output for your car
+This fork builds on upstream [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb). It keeps compile-time output selection (`output-carplay` and `output-carlife` are mutually exclusive; only the CarLife output has been verified on hardware in this fork) and focuses on two additions:
+1. Porting to the **LY2872** reference board (Allwinner V851S + RTL8733BS + 64 MiB RAM + 16 MiB SPI NOR), complete with a Yocto firmware layer and a built-in web console for device management, configuration, and diagnostic log export.
+2. Implementing **CarPlay-to-CarLife (P2L)** in `Carlife/app` on top of the Rust CarLife library **[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs)** (see the [CarLife application guide](Carlife/README.md)), enabling wireless CarPlay on head units that only support wired Baidu CarLife.
 
-[This fork](https://github.com/kuailezhiyuan/catplay) builds on [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb). Both builds receive wireless CarPlay from the iPhone. The USB protocol your head unit accepts determines which build you need.
+## Why Rewrite This Firmware?
 
-| Head unit | Build | Scope |
-| --- | --- | --- |
-| Wired CarPlay | `output-carplay` (default) | Original CatPlay transmitter. This fork has not tested it on hardware. |
-| Wired Baidu CarLife | `output-carlife` (P2L) | CarPlay to CarLife on LY2872. Compatibility depends on the head unit. |
+Most budget wireless adapters share the same off-the-shelf reference hardware (single-cable USB power + data, integrated Wi-Fi/Bluetooth, and an MFi chip). The hardware itself is capable enough, but **stock proprietary firmware delivers a poor experience**:
 
-On Linux, install the [native build dependencies](Carlife/README.md#build-the-application), then run **one** command from the repository root.
+* **Poor performance and overheating**: On a single-core, memory-constrained SoC, bloated stock software runs hot over long drives, causing UI stutter and A/V frame drops.
+* **Unreliable connections**: Cold-boot handshake failures, freezes after head-unit sleep/wake cycles, and audio stuttering during navigation prompts are common.
+* **Incomplete features with no way to debug**: Generic factory firmware makes heavy compromises across car models. When music fails to resume after a call, steering-wheel keys misbehave, or cluster HUD navigation stops updating, closed-source binaries leave no way to diagnose or tailor behavior for a specific head unit.
 
-```sh
-# Wired CarPlay
-cargo build --locked -p catplay_c2a
+The goal here is straightforward: **keep the inexpensive commodity hardware and replace the entire stock software stack**. The full pipeline is written in Rust and completely open source:
+* **Wireless CarPlay side (CatPlay)**: Reuses CatPlay's wireless receiver for Bluetooth, MFi, HomeKit, iAP2, AirPlay, and RTP.
+* **P2L bridge (`Carlife/app`)**: Advertises a 1280×720 display to the iPhone and passes H.264 video straight through without re-encoding (injecting missing SPS/PPS on keyframes when needed; only the local connection screen is rendered with `x264`). Audio is decoded once from AAC/Opus into CarLife PCM frames with unified arbitration for calls, Siri, prompts, and the microphone. Touch, media keys, and rotary inputs are translated to CarPlay HID reports, while navigation guidance (HUD) and media metadata are bridged over iAP2.
+* **Wired CarLife side (OpenLife)**: Handles the CarLife session, transport, and head-unit-specific quirks.
 
-# Wired CarLife (P2L)
-cargo build --locked -p catplay_c2a --no-default-features --features output-carlife,ui
-```
+## About OpenLife
 
-Both builds write to `target/debug/catplay_c2a`. Building the other version replaces the previous binary. Select exactly one output at compile time. Running on the adapter also requires matching system firmware.
+[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs) is an unofficial, open-source Rust CarLife protocol library (not affiliated with Baidu; derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl) and licensed under `GPL-3.0-or-later`). It is decoupled from CarPlay and structured as a multi-crate workspace (`openlife-proto`, `openlife-md`, `openlife-profiles`, `openlife-usb`, `openlife-tcp`, plus a reserved `openlife-hu`):
 
-- [CarLife application guide](Carlife/README.md) covers the media path, configuration, web console and tests.
-- [LY2872 platform guide](Carlife/platform/README.md) covers the Allwinner V851S board with RTL8733BS, 64 MiB RAM and 16 MiB NOR. Check the board before choosing an image. LY8952 support is limited to offline development.
+* **Multiple transports**: Supports Linux FunctionFS, Linux `/dev/usb_accessory` (USB AOA), 7-port TCP (useful for desktop mock head-unit testing), and arbitrary duplex byte streams. This fork's P2L app uses `/dev/usb_accessory` and TCP listen modes.
+* **Full MD protocol stack**: Manages CarLife handshake and authentication (v2 MD5 challenge and optional RSA signing), keepalives, and control, video, media (`MEDIA`), navigation prompt (`TTS`), microphone (`VR`), touch/key input, subscription, and vehicle data channels.
+* **Decoupled head-unit profiles (`openlife-profiles`)**: Selects per-head-unit behavior by the reported channel ID, separating quirks—such as fixed resolution, pause keepalives, foreground video recovery, frame-size limits, video queue/IDR recovery, stale media PCM expiry, duplicate touch-down filtering, Siri half-duplex handoff, and HUD throttling/road-name formatting—from the core state machine.
 
-## Upstream firmware and compatibility
+## Verified Environment & Quick Start
 
-The tables and limitations below come from the [upstream README at `f348f3d`](https://github.com/catplay-labs/catplay/blob/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb/README.md). They describe **CarPlay output**. The download links point to upstream releases. For LY2872 P2L, use the platform guide above.
+This fork has only been verified on the following hardware and vehicle so far (`LY8952` currently has offline development tooling only):
 
-### Adapter firmware
+* **Adapter board**: `LY2872` (Allwinner V851S / RTL8733BS / 64 MiB RAM / 16 MiB SPI NOR / Apple MFi chip)
+* **Test vehicle**: 11th-gen Dongfeng Honda Civic (**Honda CONNECT 3.0**)
+  * **Head unit**: 9-inch center display + 10.2-inch digital instrument cluster; factory wired Baidu CarLife (USB AOA) only
+  * **CarLife channel ID**: `20772104` (built-in profile in `openlife-profiles`)
+  * *Note: Other Honda models running the same generation of Honda CONNECT 3.0 should behave similarly, though they have not been road-tested.*
+* **Firmware build**: Built with Yocto—follow the [LY2872 platform guide](Carlife/platform/README.md) to build and flash an image. For application configuration, the web console (`http://192.168.50.2/`), and host tests, see the [CarLife application guide](Carlife/README.md).
 
-Upstream's main port targets the Carlinkit Mini Ultra with Ingenic X1600EN and AIC8800D80. Several boards share a product name. Match the SoC, radio and vendor ID against the relevant guide.
+> **Note**: Adapters sold under the same product name may ship with different PCBs. Although `LY2872` (SPI NOR + RTL8733BS) and upstream `V851S3` (NAND + AIC8800D80) share the V851S SoC, their firmware images are **not** interchangeable—always verify your hardware before flashing. For other boards or prebuilt wired-CarPlay firmware, refer directly to the [upstream repository](https://github.com/catplay-labs/catplay).
 
-| Status | Product name | SoC | Radio | Vendor ID | Bundle | Guide |
-| --- | --- | --- | --- | --- | --- | --- |
-| ✅ Stable | Carlinkit Mini Ultra 1<br>Wooboobox M5<br>Wooboobox M6<br>Wooboobox M11 | Ingenic X1600 | AIC8800D80 | AX1800M | [x1600-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/x1600-aic8800d80.7z) | [Carlinkit Mini Ultra.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/Carlinkit%20Mini%20Ultra.md) |
-| ✅ Stable | Carlinkit Mini Ultra 1<br>Wooboobox B12<br>EKIY EC03 | Allwinner V821B | RTL8733BS | ly5190<br>ly5166<br>ly5101 | [v821b-rtl8733bs.7z](https://github.com/catplay-labs/catplay/releases/latest/download/v821b-rtl8733bs.7z) | [V821.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V821.md) |
-| ✅ Beta | Wooboobox T2 | Allwinner V851S | AIC8800D80 | V851S3 | [v851s3-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/v851s3-aic8800d80.7z) | [V851S.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V851S.md) |
-| ✅ Beta | Carlinkit Mini Ultra 6 | Allwinner V553 | AIC8800D80 | V553 | [v553-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/v553-aic8800d80.7z) | [V851S.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V851S.md) |
-| ✅ Beta | Carlinkit Mini Ultra 3<br>Carlinkit CCPA-C2Air | Allwinner V821B | AIC8800D80 | - | [v821b-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/v821b-aic8800d80.7z) | [V821.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V821.md) |
-| ✅ Beta | Carlinkit Mini Ultra 1 | Anyka AN3918AV130 | AIC8800D80 | AK3918AN | [ak3918av130-aic8800d80.7z](https://github.com/catplay-labs/catplay/releases/latest/download/ak3918av130-aic8800d80.7z) | [Anyka.md](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/Anyka.md) |
-| ⏳ Port in queue | Carlinkit 3.0/4.0/5.0 | IMX6ULL | - | - | - | - |
-| ⏳ Port in queue | Carlinkit CCPA-C2Air | Axera AX520 | AIC8800D80 | - | - | - |
+## Known Limitations
 
-### Cars and head units
+* **iOS & modes**: Upstream has only been tested on iOS 26 and later; CarPlay Ultra is not supported.
+* **Metadata & GPS sync**: Head-unit GPS is not yet forwarded back to the iPhone. Navigation guidance (HUD) and Now Playing metadata have basic bridging via `carplay-rcs` / `catplay_csm`, though coverage remains incomplete across CarPlay and head-unit variations.
+* **Frequent reconnects**: Repeatedly unplugging and replugging the adapter can cause iOS to ignore CarPlay connection prompts. If this happens, manually disconnect from the adapter's Wi-Fi network on the iPhone and disable **Auto-Join**.
+* **Honda cluster HUD**: Over CarLife, the instrument-cluster HUD may remain visible after navigation ends until the final voice prompt finishes playing.
 
-Some head units may fail to detect the adapter. Upstream reports the following results.
+## Acknowledgments
 
-| Car | HU | OS | Compatible | Issues | CarPlay SDK |
-| --- | --- | --- | --- | --- | --- |
-| Mercedes W213 | NTG5.5 | Windows Embedded (?) | Yes | None | 280.33.12.1 |
-| Mercedes 2018-2020 | MBUX 1 NTG 6.0 | Linux 3.18 | Yes\* | None | 320.17.3 |
-| SEAT Leon 5F (2019) | TechniSat MIB2/MST2 | QNX | Yes | None | 210.81 |
-| Audi/Porsche ~2020 era | HARMAN MIB2/MHI2 | QNX | Yes | None | 210.81 |
-| Mazda 3 | Desay SV | Unknown | Yes | None | 320.17.6 |
-| Peugeot 208 II (2023) | Continental NAC W4 | Linux | Yes\* | None | Unknown |
-| Peugeot 2018-2019 | Continental NAC W3 | Linux | Yes\* | None | Unknown |
-| Hyundai Solaris | Hyundai Mobis (Telechips TCC802x) | Linux | Yes | None | 320.17.3 |
-
-\* Compatibility may be limited to the Ingenic port.
-
-### iOS and known limitations
-
-- Upstream tested iOS 26 and later only. CarPlay Ultra is unsupported.
-- GPS and Now Playing synchronization are incomplete.
-- Repeatedly unplugging and reconnecting the adapter can cause iOS to ignore all CarPlay invitations. Manually disconnect the adapter's Wi-Fi network on the iPhone to recover. Leave Auto-Join off for that network, as it can trigger the same issue.
-
-## Credits
-
-CatPlay and Carplay2Air are the work of [catplay-labs and contributors](https://github.com/catplay-labs/catplay). P2L uses [OpenLife `1dbe6a2`](https://github.com/kuailezhiyuan/openlife-rs/commit/1dbe6a2d36ae51b300a1896abe36e8ae891b4285). See [sources and notices](Carlife/README.md#sources-and-notices) for component credits and licenses.
-
-Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+* CatPlay and Carplay2Air are developed by [catplay-labs and contributors](https://github.com/catplay-labs/catplay) (this fork is based on `f348f3d`).
+* [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) (pinned at `1dbe6a2` in P2L) is derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl).
+* See [Sources and notices](Carlife/README.md#sources-and-notices) for component provenance and licenses.
+* Based on [LIVI](https://github.com/f-io/LIVI) by Lasse Heitgres.
