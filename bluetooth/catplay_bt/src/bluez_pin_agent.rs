@@ -2,7 +2,7 @@ use std::{
     marker::PhantomData,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
 };
@@ -20,16 +20,47 @@ use crate::bluez_parse_path;
 type ArcMutexOption<T> = Arc<Mutex<Option<T>>>;
 type ArcMutex<T> = Arc<Mutex<T>>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PairingRequest {
     pub hci: String,
     pub remote_mac: String,
     pub remote_name: Option<String>,
     pub passkey: u32,
     responder: ArcMutexOption<oneshot::Sender<bool>>,
+    pending: Arc<AtomicU8>,
+}
+
+impl std::fmt::Debug for PairingRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingRequest")
+            .field("hci", &self.hci)
+            .field("remote_mac", &self.remote_mac)
+            .field("resolved", &self.is_resolved())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PairingRequest {
+    pub fn new(hci: String, remote_mac: String, remote_name: Option<String>, passkey: u32) -> (Self, oneshot::Receiver<bool>) {
+        let (sender, receiver) = oneshot::channel();
+        (
+            Self {
+                hci,
+                remote_mac,
+                remote_name,
+                passkey,
+                responder: Arc::new(Mutex::new(Some(sender))),
+                pending: Arc::new(AtomicU8::new(Self::TRUST)),
+            },
+            receiver,
+        )
+    }
+
+    /// A clone of one BlueZ confirmation owns the same one-shot responder.
+    pub fn same_request(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.responder, &other.responder)
+    }
+
     pub fn accept(self) {
         self.resolve(true)
     }
@@ -38,12 +69,47 @@ impl PairingRequest {
         self.resolve(false)
     }
 
+    // An existing bond can satisfy trust before this confirmation completes.
+    // Only callers observing the new pairing opt into a second lifetime.
+    const TRUST: u8 = 1;
+    const PROMPT: u8 = 2;
+
+    pub fn accept_with_prompt(self) {
+        // A concurrent Agent.Cancel must never be undone by acceptance.
+        if self
+            .pending
+            .compare_exchange(Self::TRUST, Self::TRUST | Self::PROMPT, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.accept();
+        }
+    }
+
+    pub fn dismiss_prompt(&self) {
+        self.pending.fetch_and(!Self::PROMPT, Ordering::AcqRel);
+    }
+
+    fn trust_completed(&self) {
+        self.pending.fetch_and(!Self::TRUST, Ordering::AcqRel);
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.pending.load(Ordering::Acquire) == 0
+    }
+
+    pub fn finish(&self) {
+        self.pending.store(0, Ordering::Release);
+    }
+
     pub fn is_resolved(&self) -> bool {
         let responder = self.responder.lock().unwrap();
         responder.is_none()
     }
 
     pub fn resolve(self, accept: bool) {
+        if !accept {
+            self.finish();
+        }
         debug!("ResolvePending: {} {} {}", &self.hci, &self.remote_mac, accept);
 
         let mut responder = self.responder.lock().unwrap();
@@ -51,7 +117,10 @@ impl PairingRequest {
             return;
         };
 
-        let _ = responder.send(accept);
+        if responder.send(accept).is_err() {
+            self.finish();
+            warn!("Pairing decision receiver closed for {} on {}", self.remote_mac, self.hci);
+        }
     }
 }
 
@@ -73,9 +142,21 @@ impl BluezPinAgentStore {
             .take_if(|p| !p.is_resolved())
     }
 
+    /// Includes an accepted confirmation until BlueZ pairing completes/cancels.
+    pub fn get_active(&self) -> Option<PairingRequest> {
+        self.pending
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|p| !p.is_finished())
+            .cloned()
+    }
+
     fn store(&self, req: PairingRequest) {
         let mut pending = self.pending.lock().unwrap();
-        *pending = Some(req);
+        if let Some(previous) = pending.replace(req) {
+            previous.reject();
+        }
     }
 }
 
@@ -104,58 +185,73 @@ impl BluezPinAgent {
         get_prop("Alias").or_else(|| get_prop("Name"))
     }
 
-    fn spawn_trust_after_pairing(device: String) {
+    fn spawn_trust_after_pairing(device: String, request: PairingRequest) {
         // iOS can reject connections when busy, and without Trusted=true, BlueZ will permanently wipe link keys
         // on such rejected connection
         tokio::spawn(async move {
-            if let Err(err) = Self::trust_after_pairing(device.clone()).await {
-                warn!("Failed to mark paired device as trusted {device}: {err}");
+            if let Err(err) = Self::trust_after_pairing(device.clone(), &request).await {
+                warn!("Failed to mark paired device as trusted {device}: {err:?}");
+                request.finish();
+            } else {
+                request.trust_completed();
             }
         });
     }
 
-    async fn trust_after_pairing(device: String) -> Result<(), dbus::Error> {
+    async fn trust_after_pairing(device: String, request: &PairingRequest) -> Result<(), dbus::Error> {
         let (resource, conn) = dbus_tokio::connection::new_system_sync()?;
         let resource_task = tokio::spawn(async move {
-            let _ = resource.await;
+            let error = resource.await;
+            warn!("Pairing state D-Bus connection closed: {error:?}");
         });
 
         let proxy = Proxy::new("org.bluez", device.clone(), Duration::from_secs(2), conn);
 
-        for attempt in 0..40 {
-            if Self::device_is_paired_or_bonded(&proxy).await {
-                let set_trusted: Result<(), dbus::Error> = proxy
-                    .method_call(
-                        "org.freedesktop.DBus.Properties",
-                        "Set",
-                        ("org.bluez.Device1", "Trusted".to_string(), Self::variant(true)),
-                    )
-                    .await;
-
-                resource_task.abort();
-                set_trusted?;
-                debug!("Marked paired device as trusted: {device}");
-                return Ok(());
-            }
-
-            if attempt == 0 {
-                debug!("Waiting for BlueZ pairing state before trusting {device}");
-            }
-            time::sleep(Duration::from_millis(250)).await;
-        }
-
+        let paired = Self::wait_for_pairing(&device, request, |key| Self::get_device_bool(&proxy, key)).await;
+        let result = if paired {
+            proxy
+                .method_call(
+                    "org.freedesktop.DBus.Properties",
+                    "Set",
+                    ("org.bluez.Device1", "Trusted".to_string(), Self::variant(true)),
+                )
+                .await
+                .inspect(|()| debug!("Marked paired device as trusted: {device}"))
+        } else {
+            Ok(())
+        };
         resource_task.abort();
-        warn!("Timed out waiting for BlueZ pairing state before trusting {device}");
-        Ok(())
+        result
     }
 
-    async fn device_is_paired_or_bonded(proxy: &Proxy<'_, Arc<dbus::nonblock::SyncConnection>>) -> bool {
-        Self::get_device_bool(proxy, "Bonded")
-            .await
-            .unwrap_or(false)
-            || Self::get_device_bool(proxy, "Paired")
-                .await
-                .unwrap_or(false)
+    async fn wait_for_pairing<F: Future<Output = Result<bool, dbus::Error>>>(
+        device: &str,
+        request: &PairingRequest,
+        mut read: impl FnMut(&'static str) -> F,
+    ) -> bool {
+        // The box accepts immediately, so include time for confirmation on the phone.
+        let deadline = time::Instant::now() + Duration::from_secs(30);
+        loop {
+            for key in ["Bonded", "Paired"] {
+                if request.is_finished() {
+                    return false;
+                }
+                match time::timeout_at(deadline, read(key)).await {
+                    Ok(Ok(true)) => return !request.is_finished(),
+                    Ok(Ok(false)) => {}
+                    Ok(Err(error)) => warn!("Read BlueZ {key} on {device} before setting Trusted: {error:?}"),
+                    Err(error) => {
+                        warn!("Timed out reading BlueZ {key} on {device} before setting Trusted: {error:?}");
+                        return false;
+                    }
+                }
+            }
+            time::sleep_until(deadline.min(time::Instant::now() + Duration::from_millis(250))).await;
+            if time::Instant::now() >= deadline {
+                warn!("Timed out waiting for BlueZ pairing state before trusting {device}");
+                return false;
+            }
+        }
     }
 
     async fn get_device_bool(proxy: &Proxy<'_, Arc<dbus::nonblock::SyncConnection>>, key: &str) -> Result<bool, dbus::Error> {
@@ -163,7 +259,11 @@ impl BluezPinAgent {
             .method_call("org.freedesktop.DBus.Properties", "Get", ("org.bluez.Device1", key.to_string()))
             .await?;
 
-        Ok(value.0.as_i64().unwrap_or(0) != 0)
+        value
+            .0
+            .as_i64()
+            .map(|value| value != 0)
+            .ok_or_else(|| dbus::Error::new_failed(&format!("BlueZ {key} was not a boolean")))
     }
 
     pub fn new(release_callback: impl FnMut() + Send + 'static) -> (Self, BluezPinAgentStore) {
@@ -195,36 +295,31 @@ impl BluezPinAgent {
         Err(MethodErr::failed("legacy pairing requested"))
     }
 
-    fn display_passkey(&self, device: &str, passkey: u32) -> Result<(), MethodErr> {
-        debug!("DisplayPasskey for device {}: {}", device, passkey);
+    fn display_passkey(&self, device: &str, _passkey: u32) -> Result<(), MethodErr> {
+        debug!("DisplayPasskey requested for device {device}");
         Err(MethodErr::failed("legacy pairing requested"))
     }
 
-    fn display_pin_code(&self, device: &str, pincode: &str) -> Result<(), MethodErr> {
-        debug!("DisplayPinCode for device {}: {}", device, pincode);
+    fn display_pin_code(&self, device: &str, _pincode: &str) -> Result<(), MethodErr> {
+        debug!("DisplayPinCode requested for device {device}");
         Err(MethodErr::failed("legacy pairing requested"))
     }
 
-    fn begin_request_confirmation(&self, device: &str, passkey: u32) -> Result<oneshot::Receiver<bool>, MethodErr> {
-        debug!("RequestConfirmation for device {}: {}", device, passkey);
-        let (tx, rx) = oneshot::channel();
-
+    fn begin_request_confirmation(&self, device: &str, passkey: u32) -> Result<(PairingRequest, oneshot::Receiver<bool>), MethodErr> {
+        debug!("RequestConfirmation for device {device}");
         let remote = bluez_parse_path(device);
         let Some((hci, remote_mac)) = remote else {
             debug!("invalid path: {}", device);
             return Err(MethodErr::failed("unparsable remote"));
         };
 
-        let req = PairingRequest {
-            hci,
-            remote_mac,
-            remote_name: Self::get_remote_name(device),
-            passkey,
-            responder: Arc::new(Mutex::new(Some(tx))),
-        };
-        self.pending.store(req);
+        if passkey > 999999 {
+            return Err(MethodErr::failed("numeric comparison passkey exceeds six digits"));
+        }
+        let (req, rx) = PairingRequest::new(hci, remote_mac, Self::get_remote_name(device), passkey);
+        self.pending.store(req.clone());
 
-        Ok(rx)
+        Ok((req, rx))
     }
 
     fn request_authorization(&self, device: &str) {
@@ -233,7 +328,7 @@ impl BluezPinAgent {
 
     fn cancel(&self) {
         debug!("Cancel received");
-        let Some(req) = self.pending.get_pending() else {
+        let Some(req) = self.pending.get_active() else {
             return;
         };
         req.reject();
@@ -241,6 +336,7 @@ impl BluezPinAgent {
 
     fn release(&self) {
         debug!("Release received");
+        self.cancel();
         self.released.store(true, Ordering::Release);
         (self.release_callback.lock().unwrap())();
     }
@@ -312,13 +408,17 @@ pub(crate) fn register_pin_agent_interface(cr: &mut Crossroads, path: &'static s
 
                 async move {
                     let result = match rx {
-                        Ok(rx) => match rx.await {
+                        Ok((request, rx)) => match rx.await {
                             Ok(true) => {
-                                BluezPinAgent::spawn_trust_after_pairing(device_s);
+                                BluezPinAgent::spawn_trust_after_pairing(device_s, request);
                                 Ok(())
                             }
                             Ok(false) => Err(MethodErr::failed("User rejected")),
-                            Err(_) => Err(MethodErr::failed("agent dropped")),
+                            Err(error) => {
+                                warn!("Pairing responder closed for {device_s}: {error:?}");
+                                request.finish();
+                                Err(MethodErr::failed("agent dropped"))
+                            }
                         },
                         Err(err) => Err(err),
                     };
@@ -352,3 +452,7 @@ pub(crate) fn register_pin_agent_interface(cr: &mut Crossroads, path: &'static s
 
     cr.insert(path, &[iface], agent);
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/pairing_request.rs"]
+mod tests;

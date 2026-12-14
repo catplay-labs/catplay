@@ -16,6 +16,11 @@ use catplay_lingo::{CommandKey, lingos::LingoMessage};
 #[async_trait]
 #[cfg_attr(test, mockall::automock)]
 pub trait CsmSession: Send + Sync + 'static {
+    /// Whether this session handles FILE traffic. Disable it before LSP negotiation.
+    fn supports_file_transfer(&self) -> bool {
+        true
+    }
+
     /// Called **only** after handshake and link negotiation, once.
     ///
     /// An error from this method will be treated as a signal to terminate the session.
@@ -47,6 +52,9 @@ pub trait CsmSession: Send + Sync + 'static {
 
 #[async_trait]
 impl CsmSession for Box<dyn CsmSession> {
+    fn supports_file_transfer(&self) -> bool {
+        self.as_ref().supports_file_transfer()
+    }
     async fn start(&mut self, handle: CsmClientHandleRef) -> CsmSessionResult<()> {
         self.as_mut().start(handle).await
     }

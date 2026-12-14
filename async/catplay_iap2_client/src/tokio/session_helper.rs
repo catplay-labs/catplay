@@ -59,7 +59,7 @@ impl ClientSessionHelper {
                 return Err("RequestAuthenticationChallengeResponse received without MFI device registered".into());
             };
 
-            debug!("Signing MFI challenge bytes {:?}", racr.authentication_challenge);
+            debug!("Signing MFI challenge, bytes={}", racr.authentication_challenge.data.len());
             let challenge = racr.authentication_challenge.data.clone();
             let mfi = mfi.clone();
 
@@ -67,7 +67,7 @@ impl ClientSessionHelper {
                 .await
                 .unwrap()?
                 .into();
-            debug!("Responding to RequestAuthenticationChallengeResponse with {:?}", response);
+            debug!("Responding to RequestAuthenticationChallengeResponse");
 
             client.send(&AuthenticationResponse {
                 authentication_response: response,

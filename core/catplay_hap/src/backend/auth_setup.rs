@@ -1,9 +1,12 @@
+// SPDX-FileCopyrightText: 2025-2026 Lasse Heitgres
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Digest selection adapted from LIVI 35223bff6ac9e6da2372e6eaa512fd3b87be95b0.
+// Additional terms and source attribution: Carlife/provenance/NOTICE.
 use aes::Aes128;
 use aes::cipher::{KeyIvInit, StreamCipher};
 use alloc::{string::String, string::ToString, sync::Arc, vec::Vec};
-use catplay_mfi::{MfiDevice, MfiVersion, detect_mfi_version};
+use catplay_mfi::MfiDevice;
 use ctr::Ctr128BE;
-use log::debug;
 
 use crate::{backend::hkdf::sha1_salt, key32_from_vec};
 use crate::{
@@ -160,16 +163,11 @@ impl MfiSapSession {
 
         // Hash (server_pubkey || client_pubkey)
         let cert = mfi.read_certificate().map_err(|e| e.to_string())?;
-        let mfi_version = detect_mfi_version(&cert);
-        let digest = match mfi_version {
-            MfiVersion::V2 => {
-                debug!("MFi 2.0 chip, using SHA-1 auth challenge");
-                sha1_salt(server_pubkey.as_ref(), &client_pubkey).to_vec()
-            }
-            MfiVersion::V3 => {
-                debug!("MFi 3.0 chip, using SHA-256 auth challenge");
-                sha256_salt(server_pubkey.as_ref(), &client_pubkey).to_vec()
-            }
+        // LIVI 35223bff: local public key first; digest selected by register 0x02.
+        let digest = match mfi.protocol_major().map_err(|error| error.to_string())? {
+            2 => sha1_salt(server_pubkey.as_ref(), &client_pubkey).to_vec(),
+            3 => sha256_salt(server_pubkey.as_ref(), &client_pubkey).to_vec(),
+            major => return Err(alloc::format!("unsupported MFi protocol major {major}")),
         };
 
         // Sign with MFi
@@ -266,95 +264,5 @@ impl MfiSapSession {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use catplay_mfi::MfiResult;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TestMfiDevice {
-        cert_len: usize,
-        challenge_len: Arc<AtomicUsize>,
-    }
-
-    impl MfiDevice for TestMfiDevice {
-        fn read_certificate(&self) -> MfiResult<Vec<u8>> {
-            Ok(vec![0x42; self.cert_len])
-        }
-
-        fn generate_challenge_response(&self, challenge: &[u8]) -> MfiResult<Vec<u8>> {
-            self.challenge_len.store(challenge.len(), Ordering::Relaxed);
-            Ok(challenge.iter().copied().cycle().take(64).collect())
-        }
-    }
-
-    #[test]
-    fn detects_mfi_version_from_certificate_length() {
-        assert_eq!(detect_mfi_version(&vec![0; 607]), MfiVersion::V3);
-        assert_eq!(detect_mfi_version(&vec![0; 608]), MfiVersion::V3);
-        assert_eq!(detect_mfi_version(&vec![0; 609]), MfiVersion::V3);
-        assert_eq!(detect_mfi_version(&vec![0; 606]), MfiVersion::V2);
-        assert_eq!(detect_mfi_version(&vec![0; 610]), MfiVersion::V2);
-        assert_eq!(detect_mfi_version(&vec![0; 1280]), MfiVersion::V2);
-        assert_eq!(detect_mfi_version(&[]), MfiVersion::V2);
-        assert_eq!(detect_mfi_version(&vec![0; 1281]), MfiVersion::V2);
-    }
-
-    #[test]
-    fn uses_mfi_version_specific_auth_challenge_length() {
-        for (cert_len, challenge_len) in [(608, 32), (610, 20)] {
-            let recorded_len = Arc::new(AtomicUsize::new(0));
-            let mfi = Arc::new(TestMfiDevice {
-                cert_len,
-                challenge_len: recorded_len.clone(),
-            });
-            let (_client, request) = MfiSapSession::client().unwrap();
-
-            MfiSapSession::server().handle(mfi, &request).unwrap();
-
-            assert_eq!(recorded_len.load(Ordering::Relaxed), challenge_len, "cert_len={cert_len}");
-        }
-    }
-
-    #[test]
-    fn iphone_reverse_auth_setup_round_trip() {
-        let mfi = Arc::new(TestMfiDevice {
-            cert_len: 641,
-            challenge_len: Arc::new(AtomicUsize::new(0)),
-        });
-        let (client, client_request) = MfiSapSession::client().unwrap();
-        let server = MfiSapSession::server();
-
-        let (mut server, server_response) = server.handle(mfi.clone(), &client_request).unwrap();
-        let (client, client_response) = client.handle(mfi, &server_response).unwrap();
-
-        assert!(client_response.is_empty());
-
-        let MfiSapSession::Finish { success: server_success } = &server else {
-            panic!("server did not finish");
-        };
-
-        let MfiSapSession::Finish { success: client_success } = &client else {
-            panic!("client did not finish");
-        };
-        let Some(client_response_parts) = &client_success.response else {
-            panic!("client did not receive response parts");
-        };
-
-        assert_eq!(server_success.shared_secret, client_success.shared_secret);
-        assert_eq!(&server_response[..32], &client_response_parts.public_key);
-        assert_eq!(client_response_parts.certificate, vec![0x42; 641]);
-        assert_eq!(client_response_parts.signature.len(), 64);
-
-        let key = [0xA5; 16];
-        let encrypted = server.xcrypt_audio_key(&key).unwrap();
-        assert_ne!(encrypted, key);
-
-        let MfiSapSession::Finish {
-            success: mut client_success,
-        } = client
-        else {
-            panic!("client did not finish");
-        };
-        assert_eq!(client_success.xcrypt_audio_key(&encrypted).unwrap(), key);
-    }
-}
+#[path = "../../tests/unit/auth_setup.rs"]
+mod tests;

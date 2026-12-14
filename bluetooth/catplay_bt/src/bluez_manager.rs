@@ -27,6 +27,20 @@ struct DbusConnection {
     resource_task: AbortOnDropHandle<()>,
 }
 
+// The connection already holds Crossroads through its receive callback.
+// A strong reply sender would keep the old default agent alive after teardown.
+struct AgentReplies(std::sync::Weak<SyncConnection>);
+
+impl dbus::channel::Sender for AgentReplies {
+    fn send(&self, message: dbus::Message) -> Result<u32, ()> {
+        let Some(conn) = self.0.upgrade() else {
+            log::warn!("Cannot send BlueZ pairing reply after agent connection closed");
+            return Err(());
+        };
+        conn.send(message).inspect_err(|_| log::warn!("Failed to send BlueZ pairing reply on D-Bus"))
+    }
+}
+
 impl DbusConnection {
     fn _new() -> BluezResult<Self> {
         let (resource, conn) = dbus_tokio::connection::new_system_sync()?;
@@ -62,6 +76,8 @@ pub struct BluezManager {
 pub enum BluezError {
     #[error("BlueZ DBus error: {0}")]
     Dbus(#[from] dbus::Error),
+    #[error("BlueZ {operation}: {source}")]
+    Operation { operation: String, #[source] source: dbus::Error },
     #[error("BlueZ DBus path error: {0}")]
     Path(String),
     #[error("BlueZ DBus value error: {0}")]
@@ -134,6 +150,11 @@ impl BluezManager {
     pub fn get_pairing_request(&self) -> Option<PairingRequest> {
         let agent_store = self.agent_store.as_ref()?;
         agent_store.get_pending()
+    }
+
+    /// Current pairing, including an accepted numeric comparison awaiting phone completion.
+    pub fn get_active_pairing_request(&self) -> Option<PairingRequest> {
+        self.agent_store.as_ref()?.get_active()
     }
 
     pub async fn register_iap2<F: Fn(IapConnection) + Send + Sync + 'static>(
@@ -288,8 +309,7 @@ impl BluezManager {
     }
 
     pub async fn register_pin_agent(&mut self) -> BluezResult<()> {
-        self.agent_conn = None;
-        self.agent_store = None;
+        self.unregister_pin_agent();
 
         let token = TOKENS.fetch_add(1, Ordering::Release) + 1;
 
@@ -307,7 +327,7 @@ impl BluezManager {
 
         let mut cr = Crossroads::new();
         cr.set_async_support(Some((
-            conn.conn.clone(),
+            Arc::new(AgentReplies(Arc::downgrade(&conn.conn))),
             Box::new(|fut| {
                 tokio::spawn(fut);
             }),
@@ -353,9 +373,15 @@ impl BluezManager {
     }
 
     pub fn unregister_pin_agent(&mut self) {
-        info!("Unregistered PIN agent");
-        self.agent_conn = None; // Just drop the D-BUS conn
-        self.agent_store = None;
+        // Trust polling uses its own D-Bus connection. Retire it before
+        // resetting bonds or replacing the agent, even after auto-accept.
+        if let Some(store) = self.agent_store.take() {
+            if let Some(request) = store.get_active() {
+                request.reject();
+            }
+            info!("Unregistered PIN agent");
+        }
+        self.agent_conn = None;
         self.agent_registred.store(0, Ordering::Release);
     }
 
@@ -434,6 +460,32 @@ impl BluezManager {
             .await
     }
 
+    /// Remove bonds through the system BlueZ owner, scoped to this adapter.
+    pub async fn remove_paired_devices(&self, adapter: &str) -> BluezResult<usize> {
+        let conn = Self::open_client_connection().await.inspect_err(|error| {
+            log::error!("open BlueZ connection to remove pairings on {adapter}: {error:?}");
+        })?;
+        type Objects = HashMap<dbus::Path<'static>, HashMap<String, HashMap<String, BluezValue>>>;
+        let manager = Proxy::new("org.bluez", "/", Duration::from_secs(10), conn.conn.clone());
+        let (objects,): (Objects,) = manager.method_call("org.freedesktop.DBus.ObjectManager", "GetManagedObjects", ()).await
+            .map_err(|source| BluezError::Operation { operation: format!("list paired devices on {adapter}"), source })?;
+        let adapter_path = format!("/org/bluez/{adapter}");
+        let prefix = format!("{adapter_path}/");
+        let proxy = Proxy::new("org.bluez", adapter_path, Duration::from_secs(10), conn.conn.clone());
+        let mut removed = 0;
+        for (path, interfaces) in objects {
+            if !path.starts_with(&prefix) { continue; }
+            let Some(properties) = interfaces.get("org.bluez.Device1") else { continue; };
+            let paired = properties.get("Paired").and_then(|value| value.0.as_i64())
+                .ok_or_else(|| BluezError::Value(format!("missing Boolean Paired property on {path}")))?;
+            if paired == 0 { continue; }
+            let result: Result<(), dbus::Error> = proxy.method_call("org.bluez.Adapter1", "RemoveDevice", (path.clone(),)).await;
+            result.map_err(|source| BluezError::Operation { operation: format!("remove paired device {path} on {adapter}"), source })?;
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
     pub async fn disconnect_peer(&self, adapter: &str, addr: MacAddr6) -> BluezResult<()> {
         let conn = Self::open_client_connection().await?;
 
@@ -449,3 +501,7 @@ impl BluezManager {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/agent_reset.rs"]
+mod tests;
