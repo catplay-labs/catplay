@@ -2,6 +2,8 @@ mod asset_cache;
 pub use catplay_raster::{Canvas, RasterCanvas, RasterError};
 mod dirty_rect;
 mod font_renderer;
+mod geometry;
+pub use geometry::Geometry;
 mod keyframe_cache_file;
 mod layout;
 mod reclaimable_vec;

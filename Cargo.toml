@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
+    "Carlife/carplay-rcs",
+    "Carlife/app",
+    "Carlife/carlife-audio",
+    "Carlife/device-config",
+    "Carlife/device-web",
+    "Carlife/system-web",
+
     "bluetooth/catplay_bt",
     "bluetooth/catplay_iap2_bt",
 
@@ -70,3 +77,58 @@ opt-level = 3
 
 [profile.release.package.fdk-aac-sys]
 opt-level = 3
+
+# The P2L recipe selects z; retain the previous s level on media, transport,
+# UI, scheduling, and crypto paths. Keep the existing HAP/FDK opt-level 3 above.
+
+[profile.release.package.catplay_c2a]
+opt-level = "s"
+strip = true
+
+[profile.release.package.catplay_carlife_app]
+opt-level = "s"
+
+[profile.release.package.catplay_carplay]
+opt-level = "s"
+
+[profile.release.package.catplay_carplay_rx_gadget]
+opt-level = "s"
+
+[profile.release.package.catplay_audio]
+opt-level = "s"
+
+[profile.release.package.catplay_fb]
+opt-level = "s"
+
+[profile.release.package.catplay_raster]
+opt-level = "s"
+
+[profile.release.package.catplay_ring]
+opt-level = "s"
+
+[profile.release.package.lycarplay_carlife_audio]
+opt-level = "s"
+
+[profile.release.package.catplay_rcs]
+opt-level = "s"
+
+[profile.release.package.catplay_tokio]
+opt-level = "s"
+
+[profile.release.package.tokio]
+opt-level = "s"
+
+[profile.release.package.yuv]
+opt-level = "s"
+
+[profile.release.package.ring]
+opt-level = "s"
+
+[profile.release.package.aes]
+opt-level = "s"
+
+[profile.release.package.ctr]
+opt-level = "s"
+
+[profile.release.package.poly1305]
+opt-level = "s"

@@ -3,7 +3,9 @@
 use std::process::exit;
 
 use catplay_c2a::Main;
-use catplay_tracing::logger::{AsyncLogger, setup_prod_logger};
+use catplay_tracing::logger::AsyncLogger;
+#[cfg(feature = "output-carplay")]
+use catplay_tracing::logger::setup_prod_logger;
 use catplay_tracing::tracer::SessionTracer;
 use log::{error, info, warn};
 
@@ -44,7 +46,9 @@ async fn main() {
     disable_jemalloc_thread_cache();
 
     println!("Booting!!");
+    #[cfg(feature = "output-carplay")]
     setup_prod_logger();
+    #[cfg(feature = "output-carplay")]
     AsyncLogger::set_async(true);
     let b = AsyncLogger::create_barrier();
     if std::env::var("CATPLAY_TRACING").as_deref() == Ok("1") {
@@ -58,12 +62,14 @@ async fn main() {
     match main {
         Err(err) => {
             error!("Failed to start: {}", err);
+            eprintln!("Failed to start CatPlay: {err:?}");
         }
         Ok(ref mut main) => {
             info!("Started");
 
             if let Err(err) = main.do_loop().await {
                 error!("Error during reconcile: {}", err);
+                eprintln!("CatPlay main loop failed: {err:?}");
             }
         }
     }

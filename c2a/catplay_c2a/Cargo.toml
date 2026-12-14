@@ -6,7 +6,10 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["jemalloc", "ui"]
+default = ["jemalloc", "ui", "output-carplay"]
+output-carplay = ["catplay_hap/default", "catplay_carplay/default", "catplay_carplay/screen_skip_poly_best_effort", "catplay_carplay_rx_gadget/default", "catplay_fb/default", "dep:catplay_carplay_tx_gadget"]
+output-carlife = ["dep:catplay_carlife_app", "catplay_fb/x264"]
+static-native = ["output-carlife", "catplay_carlife_app/static-native"]
 ui = []
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
 mimalloc = ["dep:mimalloc"]
@@ -23,21 +26,22 @@ macaddr = "1.0.1"
 catplay_mfi = { path = "../../core/catplay_mfi", features = ["local"] }
 catplay_util = { path = "../../core/catplay_util" }
 catplay_bt = { path = "../../bluetooth/catplay_bt" }
-catplay_hap = { path = "../../core/catplay_hap" }
-catplay_carplay = { path = "../../carplay/catplay_carplay", features = ["screen_skip_poly_best_effort"] }
+catplay_hap = { path = "../../core/catplay_hap", default-features = false }
+catplay_carplay = { path = "../../carplay/catplay_carplay", default-features = false }
 catplay_iap2_usb = { path = "../../usb/catplay_iap2_usb" }
 # catplay_iap2_usb_gadget = { path = "../../usb/catplay_iap2_usb_gadget" }
 catplay_iap2_usb_host = { path = "../../usb/catplay_iap2_usb_host" }
 catplay_iap2_client = { path = "../../async/catplay_iap2_client" }
 catplay_csm = { path = "../../core/catplay_csm" }
 catplay_hid = { path = "../../carplay/catplay_hid" }
-catplay_carplay_tx_gadget = { path = "../../catplay_carplay_tx_gadget" }
-catplay_carplay_rx_gadget = { path = "../../catplay_carplay_rx_gadget" }
+catplay_carplay_tx_gadget = { path = "../../catplay_carplay_tx_gadget", optional = true }
+catplay_carplay_rx_gadget = { path = "../../catplay_carplay_rx_gadget", default-features = false }
 
 catplay_tracing = { path = "../../core/catplay_tracing" }
 catplay_tracing_macro = { path = "../../core/catplay_tracing_macro" }
 
-catplay_fb = { path = "../catplay_fb" }
+catplay_fb = { path = "../catplay_fb", default-features = false }
+catplay_carlife_app = { path = "../../Carlife/app", optional = true }
 
 #####
 
