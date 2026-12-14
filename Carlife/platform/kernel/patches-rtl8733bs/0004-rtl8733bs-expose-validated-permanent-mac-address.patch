@@ -1,0 +1,20 @@
+From: CatPlay P2L integration
+Subject: [PATCH] rtl8733bs: expose the validated factory MAC through ethtool
+
+The interface address may be overridden or randomly generated when efuse is
+invalid. Populate netdev perm_addr only from the validated EEPROMMACAddr,
+so system identity can distinguish factory hardware from those fallbacks.
+The existing HAL leaves EEPROMMACAddr zero when reading it fails.
+
+--- a/os_dep/linux/os_intfs.c
++++ b/os_dep/linux/os_intfs.c
+@@ -2128,6 +2128,9 @@
+ 	rtw_init_netdev_name(ndev, name);
+ 
+ 	dev_addr_mod(ndev, 0, adapter_mac_addr(adapter), ETH_ALEN);
++	if (rtw_check_invalid_mac_address(get_hal_mac_addr(adapter), _TRUE) == _FALSE)
++		memcpy(ndev->perm_addr, get_hal_mac_addr(adapter), ETH_ALEN);
++
+ 
+ 	/* Tell the network stack we exist */
+ 

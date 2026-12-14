@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "board": "ly8952",
+  "factory_appver": "26020411.8952.1",
+  "full_backup_bytes": 16777216,
+  "full_backup_sha256": "97a4d2a92737d7aeea0f0c47cdd45250a30354122d5d791525b7ab12fe63a9d0",
+  "dtb": {
+    "full_image_offset": 312320,
+    "bytes": 108243,
+    "sha256": "2ec6e9a49721f5ef92c05069bfc549faa81c1739880c43c968b3fa49b139389e"
+  },
+  "radio": {
+    "chip": "AIC8800D80",
+    "rev": 7,
+    "subrev": 130,
+    "variant": "H",
+    "wifi_bus": "SDIO1",
+    "bt_hci_bus": "UART2",
+    "bt_firmware_bus": "SDIO1",
+    "bt_baud": 500000,
+    "bt_flow_control": true,
+    "bt_lpm": false,
+    "native_h4_runtime_validated": false
+  },
+  "gpio_evidence": {
+    "PE6": "ly_dev.bt_wifi_pwr_gpio",
+    "PE7": "ly_dev.bt_rst_gpio",
+    "PE8": "wlan.chip_en",
+    "sequence_validated": false
+  },
+  "mfi": {
+    "source": "Historical phase2-report.txt:8-16; not Linux 7.2 hardware validation",
+    "i2c_bus": 3,
+    "default_address": "0x10",
+    "other_historical_address": "0x11"
+  },
+  "firmware": {
+    "extraction_method": "Read ARM little-endian <name VA, data VA, size> triples at 0x40c9d8..0x40ca20, subtract virtual base 0xc0008000; validate exact filenames and data extents; no vendor code executed.",
+    "files": [
+      {
+        "name": "aic8800d80/aic_userconfig_8800d80.txt",
+        "bytes": 2807,
+        "sha256": "11901372e3183c98b2fad24bc730878429428eaf7df514a575fbe44f7be41e4e",
+        "kernel_table_offset": 4245976,
+        "kernel_data_offset": 3177324,
+        "kernel_name_offset": 4211980
+      },
+      {
+        "name": "aic8800d80/fmacfw_8800d80_u02.bin",
+        "bytes": 327524,
+        "sha256": "57cdcf09ebbe9249d36fae81e4a601d33a5886d896be3286d910f62cbaf41f11",
+        "kernel_table_offset": 4245988,
+        "kernel_data_offset": 3180132,
+        "kernel_name_offset": 4212020
+      },
+      {
+        "name": "aic8800d80/fmacfw_8800d80_h_u02.bin",
+        "bytes": 327324,
+        "sha256": "2f3f01a73d9dc9df84d327a76256acd7f0a948a57395a7337b7db6b8b35ca13a",
+        "kernel_table_offset": 4246000,
+        "kernel_data_offset": 3507656,
+        "kernel_name_offset": 4212056
+      },
+      {
+        "name": "aic8800d80/fw_adid_8800d80_u02.bin",
+        "bytes": 1708,
+        "sha256": "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56",
+        "kernel_table_offset": 4246012,
+        "kernel_data_offset": 3834980,
+        "kernel_name_offset": 4212092
+      },
+      {
+        "name": "aic8800d80/fw_patch_8800d80_u02.bin",
+        "bytes": 32252,
+        "sha256": "8629785b18afdc1b0ad00ecfd84d9285133f2410da93844bb0aae1c529e806d6",
+        "kernel_table_offset": 4246024,
+        "kernel_data_offset": 3836688,
+        "kernel_name_offset": 4212128
+      },
+      {
+        "name": "aic8800d80/fw_patch_8800d80_u02_ext0.bin",
+        "bytes": 13788,
+        "sha256": "406bb64dd67cf701940f4d62bdd0d4d46feaec60d68955c66c0fbe5d3c589bce",
+        "kernel_table_offset": 4246036,
+        "kernel_data_offset": 3868940,
+        "kernel_name_offset": 4212164
+      },
+      {
+        "name": "aic8800d80/fw_patch_table_8800d80_u02.bin",
+        "bytes": 1280,
+        "sha256": "e0899828e331e93bf548dcce27873100b56b2160e3060201e71ab328686413fc",
+        "kernel_table_offset": 4246048,
+        "kernel_data_offset": 3882728,
+        "kernel_name_offset": 4212208
+      }
+    ],
+    "stage": false,
+    "reason": "Board provenance verified; modern firmware/driver runtime ABI and cold-start sequencing remain unvalidated"
+  }
+}

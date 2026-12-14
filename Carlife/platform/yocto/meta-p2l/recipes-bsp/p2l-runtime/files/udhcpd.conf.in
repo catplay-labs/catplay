@@ -1,0 +1,7 @@
+start 192.168.50.100
+end 192.168.50.200
+interface $iface
+lease_file /run/p2l/udhcpd.leases
+option subnet 255.255.255.0
+option lease 86400
+pidfile /run/p2l/udhcpd.pid

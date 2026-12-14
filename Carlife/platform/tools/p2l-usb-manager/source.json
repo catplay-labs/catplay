@@ -1,0 +1,14 @@
+{
+  "origin": "lycarplay/tools/usb_guard.c",
+  "revision": "d258408",
+  "source_sha256": "2b7f7725968f897a6fb1b32931c047156ea1e58afdd80816510c35fd785e969e",
+  "license": "GPL-3.0-only",
+  "changes": [
+    "ACM+ADB baseline",
+    "AOA device class and interface order",
+    "listen before first USB bind",
+    "Remove custom application arm/beat and 20-second health deadline",
+    "Kernel ACCESSORY=START selects accessory+ADB; retain transaction recovery only",
+    "Foreground process supervised independently of the CarPlay/CarLife application"
+  ]
+}

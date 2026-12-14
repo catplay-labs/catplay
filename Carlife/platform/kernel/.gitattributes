@@ -1,0 +1,2 @@
+# Patch context preserves upstream whitespace after the required diff prefix.
+*.patch -whitespace

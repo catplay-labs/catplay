@@ -1,0 +1,8 @@
+{
+  "upstream_revision": "2314b110bdebdbfd2d94c502282f9e57c849897e",
+  "upstream_path": "adb/usb_linux_client.c",
+  "upstream_sha256": "db47a1b1881bc5d6e953c61083db717a26205f5da71b4a07370d0e394ed16934",
+  "recipe": "meta-openembedded/meta-oe android-tools_5.1.1.r37",
+  "patch_order": "After all pinned OE system/core patches, including 0014-add-u3-ss-descriptor-support-for-adb.patch",
+  "adapted_from": "buildroot/patches/android-tools/0001-adbd-keep-FunctionFS-control-open-across-reconnect.patch"
+}

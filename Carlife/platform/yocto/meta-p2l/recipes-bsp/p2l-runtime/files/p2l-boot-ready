@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+# Called only after a debug gadget binds; a connected USB host is not required.
+if ! devmem 0x07090108 32 0; then
+    echo 'p2l-boot: failed to clear loader FEL flag; keeping boot watchdog armed' >&2
+    exit 1
+fi
+if ! devmem 0x020500b8 32 0x16aa0000; then
+    echo 'p2l-boot: failed to disarm boot watchdog; restoring FEL recovery flag' >&2
+    if ! devmem 0x07090108 32 0x5aa5a55a; then
+        echo 'p2l-boot: restoring FEL recovery flag also failed' >&2
+    fi
+    exit 1
+fi
+echo 'p2l-boot: debug gadget bound; boot watchdog disarmed and FEL flag cleared' >&2

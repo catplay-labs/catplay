@@ -1,0 +1,32 @@
+From: P2L Linux system integration
+Subject: [PATCH] usb: musb: consume pending OUT data when starting a request
+
+An OUT packet can reach the FIFO while no gadget request is queued. The
+host has already received its ACK. Flushing it when the next request is
+queued loses stream data and stalls FunctionFS/ADB payload reads. Process
+the buffered packet through rxstate instead.
+
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -1162,18 +1162,14 @@
+  */
+ void musb_ep_restart(struct musb *musb, struct musb_request *req)
+ {
+-	u16 csr;
+-	void __iomem *epio = req->ep->hw_ep->regs;
+-
+ 	trace_musb_req_start(req);
+ 	musb_ep_select(musb->mregs, req->epnum);
+ 	if (req->tx) {
+ 		txstate(musb, req);
+ 	} else {
+-		csr = musb_readw(epio, MUSB_RXCSR);
+-		csr |= MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_P_WZC_BITS;
+-		musb_writew(epio, MUSB_RXCSR, csr);
+-		musb_writew(epio, MUSB_RXCSR, csr);
++		/* An OUT packet may already be buffered before this request was
++		 * queued. Consume it instead of discarding acknowledged data. */
++		rxstate(musb, req);
+ 	}
+ }
+ 

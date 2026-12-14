@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+log() { printf 'p2l-persist-init: %s\n' "$*" >&2; }
+must() {
+    if "$@"; then
+        return 0
+    else
+        rc=$?
+        log "persistent state setup failed ($rc): $*"
+        exit "$rc"
+    fi
+}
+
+# Resolve the board's partition label, never a board-specific MTD number.
+# JFFS2's mtd:<name> mount syntax selects that label in the kernel.
+if awk '$4 == "\"persist\"" { count++ } END { exit count != 1 }' /proc/mtd; then
+    must mount -t jffs2 -o rw mtd:persist /persist
+else
+    rc=$?
+    log "cannot locate one persist partition in /proc/mtd ($rc); not mounting persistent state"
+    exit "$rc"
+fi
+
+# Only create missing directories. Existing settings, keys and pairings survive.
+must mkdir -p /persist/p2l /persist/bluetooth
+must chmod 0700 /persist/p2l /persist/bluetooth
+must ln -s /persist/bluetooth /var/lib/bluetooth
+# The marker is RAM-only and exists only after the mount and layout succeed.
+must touch /run/p2l/persist-ready
+log "mounted JFFS2 persist; app=/persist/p2l; BlueZ=/persist/bluetooth"

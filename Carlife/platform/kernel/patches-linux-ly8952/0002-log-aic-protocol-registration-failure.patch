@@ -1,0 +1,19 @@
+Subject: [PATCH] Bluetooth: report AIC protocol registration failures
+
+Retain the official protocol registration behavior, but report its failure
+with context and the error rather than silently discarding it.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+--- a/drivers/bluetooth/hci_ldisc.c
++++ b/drivers/bluetooth/hci_ldisc.c
+@@ -927,7 +927,9 @@
+ 	aml_init();
+ #endif
+ #ifdef CONFIG_BT_HCIUART_AIC
+-	aic_init();
++	err = aic_init();
++	if (err)
++		BT_ERR("AIC UART protocol registration failed (%d)", err);
+ #endif
+ 	return 0;
+ }

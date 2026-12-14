@@ -1,0 +1,31 @@
+{
+  "repository": "https://github.com/catplay-labs/catplay-firmware",
+  "revision": "bd33f3286a7bac6b2569d331441332ccf3201f54",
+  "license": "GPL-2.0-only",
+  "original_prefix": "meta-carlinkit/recipes-bsp/carlinkit-otalib",
+  "original_sha256": {
+    "Cargo.toml": "797bfb47340bca71fc04ba343076156ccebf63f4afcfab2d91971de2cfe7eeb8",
+    "src/main.rs": "de239d8b5d1c376ad9ebb1169092f3106974b67ca1308b915f9aeb9f99cde5f2",
+    "src/web/mod.rs": "57835e53fbb3f473d1cac2fafa49b4ccf45215b8822966e232430cf531a5acd2",
+    "src/web/props.rs": "b5ba2855d7aa45cb3e7eecd815a1284f76831f0f6f42e842ffa26e940681bee9"
+  },
+  "patch_files_modified": [
+    "Cargo.toml",
+    "src/web/mod.rs"
+  ],
+  "patch_files_added": [
+    "src/p2l_web_main.rs",
+    "src/web/p2l.rs"
+  ],
+  "checkout_mutation": false,
+  "main_dispatch_installed": false,
+  "upstream_master_comparison": {
+    "revision": "a26d6401d30722ba27e934bd33a1c5209607ec8b",
+    "web_mod_and_props_byte_identical": true
+  },
+  "not_yet_verified": [
+    "BitBake compile/package/rootfs QA",
+    "physical Web and application recovery",
+    "memory and NOR image capacity"
+  ]
+}

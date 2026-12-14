@@ -1,0 +1,30 @@
+From: CatPlay P2L integration
+Subject: [PATCH] rtl8733bs: use lockdep for association lock assertions
+
+spin_is_locked() returns zero on UP kernels without DEBUG_SPINLOCK even
+inside a correctly locked section. The vendor WARN_ON therefore fires on
+ordinary AP association on this single-core board. Use Linux's ownership
+assertion, which checks the held lock when lockdep is enabled and respects
+the kernel's diagnostic configuration otherwise. Leave locking and list
+operations unchanged.
+
+--- a/core/rtw_sta_mgt.c
++++ b/core/rtw_sta_mgt.c
+@@ -1149,7 +1149,7 @@
+ 
+ void rtw_stapriv_asoc_list_add(struct sta_priv *stapriv, struct sta_info *sta)
+ {
+-	rtw_warn_on(!_rtw_spin_is_locked(&stapriv->asoc_list_lock));
++	lockdep_assert_held(&stapriv->asoc_list_lock);
+ 	rtw_list_insert_tail(&sta->asoc_list, &stapriv->asoc_list);
+ 	stapriv->asoc_list_cnt++;
+ #ifdef CONFIG_RTW_TOKEN_BASED_XMIT
+@@ -1160,7 +1160,7 @@
+ 
+ void rtw_stapriv_asoc_list_del(struct sta_priv *stapriv, struct sta_info *sta)
+ {
+-	rtw_warn_on(!_rtw_spin_is_locked(&stapriv->asoc_list_lock));
++	lockdep_assert_held(&stapriv->asoc_list_lock);
+ 	rtw_list_delete(&sta->asoc_list);
+ 	stapriv->asoc_list_cnt--;
+ #ifdef CONFIG_RTW_TOKEN_BASED_XMIT

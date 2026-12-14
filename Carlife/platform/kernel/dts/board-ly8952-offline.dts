@@ -1,0 +1,57 @@
+// Offline inspection DT only: no boot or radio bring-up acceptance.
+/include/ "board-bench.dts"
+
+/ {
+	model = "LY8952 V851S offline kernel candidate (64 MiB RAM, 16 MiB NOR)";
+	compatible = "p2l,ly8952-v851s", "allwinner,sun8i-v853";
+	chosen {
+		/delete-property/ linux,initrd-start;
+		/delete-property/ linux,initrd-end;
+		bootargs = "console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 loglevel=5";
+		stdout-path = "serial0:115200n8";
+	};
+};
+
+// Factory LY8952 UART0 uses the same PH9/PH10 mux as LY2872.
+&{/soc/serial@2500000} {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&p2l_uart0_pins>;
+};
+
+&{/soc/pinctrl@2000000} {
+	p2l_uart0_pins: uart0-pins {
+		pins = "PH9", "PH10";
+		function = "uart0";
+		allwinner,pinmux = <0x05>;
+		bias-pull-up;
+	};
+};
+
+&{/soc/watchdog@20500a0} {
+	status = "okay";
+};
+
+// AIC H4 serdev is compiled, but firmware-ready and power ordering are not wired.
+&{/soc/serial@2500800} {
+	status = "disabled";
+	/delete-node/ bluetooth;
+	bluetooth {
+		compatible = "aic,aic-bt";
+		max-speed = <500000>;
+		flow-control;
+		status = "disabled";
+	};
+};
+
+// These board connections remain disabled until factory backup evidence is mapped.
+&{/soc/mmc@4021000} {
+	status = "disabled";
+};
+&{/soc/i2c@2502c00} {
+	status = "disabled";
+};
+&{/soc/spi@4025000/flash@0} {
+	status = "disabled";
+	/delete-node/ partitions;
+};
