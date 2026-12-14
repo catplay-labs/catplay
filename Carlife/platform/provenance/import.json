@@ -1,0 +1,379 @@
+{
+  "source_repository": "https://github.com/xulu1998/catplay-v851s",
+  "source_base_commit": "ecad6a5f3a7eb07f635c7f94eceb7bf906aab894",
+  "additional_source": "uncommitted LY2872 Yocto foundation from original workspace",
+  "files": [
+    {
+      "source": "yocto/meta-p2l/recipes-support/p2l-usb-guard/p2l-usb-guard_1.0.bb",
+      "sha256_before_migration": "0e1d8278abe72d9e14a85753b761eb92d0a50f5e4bb60e738ba101ebbda6574c"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-support/p2l-usb-guard/files/source.json",
+      "sha256_before_migration": "9502839e72b9c8fda4882c25214b50ce55e7f25341f1fee6dc6c2cc048f263e5"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-support/p2l-usb-guard/files/COPYING",
+      "sha256_before_migration": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-support/p2l-usb-guard/files/usb_guard.c",
+      "sha256_before_migration": "ab07e9da95934c04620436187e4ee9b432a3d9a630955678ddf2301454b69179"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-system/images/p2l-base-image.bb",
+      "sha256_before_migration": "fad8b03cb72e95638726fcf6455f9b510d0901f4db31fafad57b848f8d341a85"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-core/busybox/busybox_%.bbappend",
+      "sha256_before_migration": "ddedb8ff0dfcbc6e695bb73c9f7c311c8e9bc7fe71d3fdfc614b9386954c3234"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-core/busybox/busybox-inittab_%.bbappend",
+      "sha256_before_migration": "1d687675e90bd5e61549e4a3da7fda09e32730fc6a661410934223236093e6d2"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-core/busybox/files/inittab",
+      "sha256_before_migration": "64d190e69d4783ba1ab45f4b8c3db7abdeee5314e93e4385890f2616b2e1cfbb"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-core/busybox/files/p2l-base.cfg",
+      "sha256_before_migration": "40f33aec775af24d5331fcfc774b620a5f519ff9225d59988eac8ef1d4341f29"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/p2l-runtime_1.0.bb",
+      "sha256_before_migration": "d4e823dccd03dca8ea7842943a8e39f2eb1b795d1a9be29e1ac80563e5165537"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/p2l-adb",
+      "sha256_before_migration": "034df438e7c8248299301f86fe64bac79e0236d655a2a68198e6abe45417fa63"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/source.json",
+      "sha256_before_migration": "e7deab660266e9f640f7205c6cb92bfa1dc5c3e10f9f7e1fc0841b242ffdaa1c"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/bluetooth-main.conf",
+      "sha256_before_migration": "72ac91c0130163908898b86f27258e5024852e61c8c67560bb2905cad6037b0c"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/usb.sh",
+      "sha256_before_migration": "0fdf5c7e31db7de461f04042591635ad6e703010e6f24d28551643afcf55933b"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/udhcpd.conf",
+      "sha256_before_migration": "2b296bc89a1a074ff5dbe36513d18c62a56f8dd06cae303769d35b0df7b497ef"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/p2l-boot-ready",
+      "sha256_before_migration": "5bd1410f8ea02af4f6957c6879b1e961bf040afd112165441436d53694e7e9db"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/p2l-usb-console",
+      "sha256_before_migration": "c0caf3007c04d93357d7b7eddb52804ea003122e825ebaa1e506a0bb3e5db364"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/hostapd.conf",
+      "sha256_before_migration": "ae8b3c7b9b3014405179343f2f711ed916d14e6f48f1b1a6f271f0b36ff2a4fa"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/p2l-service",
+      "sha256_before_migration": "87b94d9a798268899f177d10d3daa57af3b6af49e8ebaa745d73ce8ac62257bd"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-runtime/files/p2l-init",
+      "sha256_before_migration": "bdf5b2e727d97937a3c9f42cb614726d2e9ba8605ec993573b60a47257afb324"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/u5a-bench/u5a-bench_%.bbappend",
+      "sha256_before_migration": "1c72a450a4dad1eba7bca62c6d65a5087bbff83d6a7e88c4d6311502b60d39c1"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-bsp/p2l-board-stage/p2l-board-stage_1.0.bb",
+      "sha256_before_migration": "a27d322a4c34e62612d62be15fe8e8cae219e59cd1ecac7c62d2eaa41b9e2828"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-connectivity/iw/iw_%.bbappend",
+      "sha256_before_migration": "6d7c50e377c67cc763f53ff28d08f9c52e3f147ac2b04f4008173d29a21c2b4d"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-devtools/android-tools/android-tools_5.1.1.r37.bbappend",
+      "sha256_before_migration": "346ecb97a0f343959f37a00172a068028d1d293f13d71d3c334070573307f1a4"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-devtools/android-tools/files/source.json",
+      "sha256_before_migration": "32540bad88aa6c478914c89057a62d0c7efca63b3c22e28ea79e29c5e9e1572c"
+    },
+    {
+      "source": "yocto/meta-p2l/recipes-devtools/android-tools/files/0001-adbd-retain-FunctionFS-control-on-reconnect.patch",
+      "sha256_before_migration": "d0d5a951c3121f75f0d67b3375f28369c92badec2899590b6dfd38fb8aa8a268"
+    },
+    {
+      "source": "yocto/meta-p2l/conf/layer.conf",
+      "sha256_before_migration": "aea6b1ee134f87f583e91d8d926611d16e95743dbb98c7b8e946d5af9104e564"
+    },
+    {
+      "source": "yocto/meta-p2l/conf/machine/ly2872.conf",
+      "sha256_before_migration": "9db3beeb3aa04ffba1bc5298bc3e49f1b3258c98a84a13b0d456fda3824f0e36"
+    },
+    {
+      "source": "yocto/meta-p2l/conf/machine/ly8952.conf",
+      "sha256_before_migration": "7f6e9a61157ed6030423468cbc7da3638b259d12e48ee7e330f03d97b04eefdb"
+    },
+    {
+      "source": "yocto/meta-p2l/conf/machine/include/p2l-v851s.inc",
+      "sha256_before_migration": "bd2542c2670739bc41f85ed99e9ba486bcb27540de60b717c48f93ceb0ecb66b"
+    },
+    {
+      "source": "yocto/host-classes/classes/p2l-source-manifest.bbclass",
+      "sha256_before_migration": "0a777060cc38c487211a3aa5b9e58459ea7e839c15a12ed59f9c71b8dc12d4b1"
+    },
+    {
+      "source": "yocto/boards/ly2872/radio-start",
+      "sha256_before_migration": "35ec1401dc5c0325d5b2479cfc8a9e5a41655013c4594a00aa2af87cb94ce6ec"
+    },
+    {
+      "source": "yocto/p2l-sources.lock.json",
+      "sha256_before_migration": "5c42682e19413daf7f737bf9b0b3f8a1c202811d5a0dc57e2fb9a56e3480b0fd"
+    },
+    {
+      "source": "kernel/linux-7.2.7-v851s.config",
+      "sha256_before_migration": "e3b7b1cc6fc32a5bc6850a499713563a188023babe0d1bdb84f700119aab5f0e"
+    },
+    {
+      "source": "kernel/p2l-usb.fragment",
+      "sha256_before_migration": "4e2c09a38220f92354d98dc108528210a2a3abdde65c9128ce201cc341cf6a1f"
+    },
+    {
+      "source": "kernel/dts/board-bench.dts",
+      "sha256_before_migration": "b8a03b80d32204830bff21c614c56d817449e57c7460db3cbc5495b7e90c1b65"
+    },
+    {
+      "source": "kernel/dts/board-ly2872-p2l.dts",
+      "sha256_before_migration": "ef7e630285241e314a9c3ee7847cef2036c98c6c971292294a356d4dae12e94d"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0006-0001-phy-sun4i-usb-add-new-PHY-register-map.patch",
+      "sha256_before_migration": "29f8fb7bf6be4fc328e08f45c3c4d38214bfd1e5eaaf2a42321c763b47e24aff"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0003-0002-usb-musb-sunxi-add-V821-platform-support.patch",
+      "sha256_before_migration": "321ec31ed6c7637d4ba474da20bb15a6f3488b840c38386fcee8fa6bc60250e0"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0007-0002-phy-sun4i-usb-guard-PHY_CTL_VBUSVLDEXT.patch",
+      "sha256_before_migration": "a95be68db32e96ef53f614ddadd6a097c62707a641c2983f219a06583abae440"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0011-0006-phy-sun4i-usb-program-the-V821-PHY-PLL-and-tuning.patch",
+      "sha256_before_migration": "34b104208122fba7b331da7ca9c9f24848e826aca5606b4e0b4b5b1f8beb589e"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0009-0004-phy-sun4i-usb-support-sun300i-V821.patch",
+      "sha256_before_migration": "13183c83ab0b19db3d6d2ac5721fe620d5067832d59de3c3dcd8e31e3cfb0269"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0016-usb-musb-preserve-buffered-OUT-data.patch",
+      "sha256_before_migration": "171666c51257f63f64447ce700a4f5b5b073c80157b6b55160543eb7ec5477f9"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0014-ARM-sunxi-V851S-V853-clocks-pinctrl-USB-PHY-and-DT-from-prototype-v851s-port.patch",
+      "sha256_before_migration": "008004f0be56fa7864026f9fa28aaadb164ff72b4b2a48c856c9cbc2631d4192"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0005-0004-usb-musb-sunxi-hand-off-V821-PHY-to-linked-host-HCDs.patch",
+      "sha256_before_migration": "824d41269c357a6b7739bb5a946745a380a02900bb53d756e0da1b28d1ce35d1"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0012-cdc-ncm-fix-linking-with-generic-CarPlay-Headunits.patch",
+      "sha256_before_migration": "8e2fe38acb9f9b7b36b8f7d994758fe6eb70b4ea48ffc0b9f725c2e9a9a04f8d"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0001-btrtl-add-RTL8733BS-support.patch",
+      "sha256_before_migration": "ee28b44e346b2225b062f16ff67243870615a4c2d8e164d3ba62972efad35f30"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0002-0001-usb-musb-sunxi-support-optional-clocks-and-resets.patch",
+      "sha256_before_migration": "8925b7435703d86bf3a8871e232d26e35986ec9cbe087935f9f1a74bffde4956"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0008-0003-phy-sun4i-usb-skip-squelch-detection-for-VCBUS.patch",
+      "sha256_before_migration": "2d3b8694a845ebc9be92e04b867dbe62e15c04ac1f5e90d76b97afbd6bd36783"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0015-host-build-fixes-for-macOS.patch",
+      "sha256_before_migration": "570b9cdf0b9d7fe457a982b32fb6ce474925d10a81302930ea5e4a8f8f786c78"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0010-0005-phy-sun4i-usb-apply-explicit-VCBUS-roles-synchronously.patch",
+      "sha256_before_migration": "cd8dd631e42d73b74d84078eb6701a8624a17596ed64005b8a4efa395309536f"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0004-0003-usb-musb-sunxi-expose-userspace-role-switch.patch",
+      "sha256_before_migration": "f4dabc44890b34c8ee4c2d4f461cbd15a7c687bed0258657f2b6bb6dfa45858e"
+    },
+    {
+      "source": "kernel/patches-linux-7.2.7/0013-initrd-support-directly-mounted-EROFS-images.patch",
+      "sha256_before_migration": "47290d00bd55f7cb724c522033fe89ba84b59c5cc1371c795c46ebfd89abc57d"
+    },
+    {
+      "source": "kernel/patches-rtl8733bs/0001-rtl8733bs-build-on-linux-7.2-fix-5GHz-AP-beacons.patch",
+      "sha256_before_migration": "24d73a6908a663ef467debac70e83cdf4bae1a81a4e89cb4d6e40471e27558ce"
+    },
+    {
+      "source": "kernel/patches-p2l-accessory/source.json",
+      "sha256_before_migration": "3fea90451a40d3c56b84046986118ae576936c0f3a699ae896a500f800a283b5"
+    },
+    {
+      "source": "kernel/patches-p2l-accessory/0001-usb-gadget-port-AOSP-accessory.patch",
+      "sha256_before_migration": "5c50988fc4bc983c319266a658d707ba23ffd179d6f18b2378ef952e5a61582e"
+    },
+    {
+      "source": "kernel/patches-p2l-accessory/0002-usb-accessory-coordinate-io-and-unbind.patch",
+      "sha256_before_migration": "f66570d8cdd5783bdad858343474292a246ca72b1fa3b7a15fe80d45ab0d2f38"
+    },
+    {
+      "source": "kernel/patches-p2l-diagnostics/0001-serial-add-SRAM-console-for-FEL-RAM-tests.patch",
+      "sha256_before_migration": "616042ce3e47b36cff8109a3bf7182fa6ec379b81038283868df43de1b84d7d0"
+    },
+    {
+      "source": "tools/p2l-yocto-container/Dockerfile",
+      "sha256_before_migration": "efd43b0d2bf1b711e0838b16bc0d8510c4d0834315f156e98d8162f9a05cbb2c"
+    },
+    {
+      "source": "tools/p2l-usb-guard/source.json",
+      "sha256_before_migration": "9502839e72b9c8fda4882c25214b50ce55e7f25341f1fee6dc6c2cc048f263e5"
+    },
+    {
+      "source": "tools/p2l-usb-guard/COPYING",
+      "sha256_before_migration": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    {
+      "source": "tools/p2l-usb-guard/usb_guard.c",
+      "sha256_before_migration": "ab07e9da95934c04620436187e4ee9b432a3d9a630955678ddf2301454b69179"
+    },
+    {
+      "source": "tools/p2l-usb-guard/tests/usb_guard_test.c",
+      "sha256_before_migration": "0e36f71ab8da8f5e31c10e9155b02103badeb7c1fc0f886da67279abb047c0cd"
+    },
+    {
+      "source": "tools/p2l-usb-guard/tests/test_usb_guard.py",
+      "sha256_before_migration": "d0020e42265fc9e74762e55ca6d3e67770fac928e20c8d83529e03bd9aa89f52"
+    },
+    {
+      "source": "scripts/p2l-yocto-build.sh",
+      "sha256_before_migration": "e397dca91fb4de251bdfbb53cec5c73147598f9e21062498efe71f7cac9c713a"
+    },
+    {
+      "source": "scripts/p2l-yocto-export.py",
+      "sha256_before_migration": "7b94bca3982a479cab0023fdf258a62f9e71d139a8e958f2f485a1e64757d636"
+    },
+    {
+      "source": "scripts/p2l-yocto-fetch.py",
+      "sha256_before_migration": "1b1e70913f15c0d65ee058b3f8b67ae2cca133fc86e79deb33fb8dffd5bc4649"
+    },
+    {
+      "source": "scripts/p2l-yocto-firmware.py",
+      "sha256_before_migration": "e12967293b4bb135b8941cdfeccd1c5dbde0a8795261b604a38577fff7f96df1"
+    },
+    {
+      "source": "scripts/p2l-yocto-github.py",
+      "sha256_before_migration": "29285a49181f8856def9ebe4641cc74b08c695a0a35b9d206e49f0d046bfa1c9"
+    },
+    {
+      "source": "scripts/p2l-yocto-kernel.py",
+      "sha256_before_migration": "15bde3b36fea7922c8af05f3bd4a71cd4b78c3da75dc3347e0c3d31750791b15"
+    },
+    {
+      "source": "scripts/p2l-check.py",
+      "sha256_before_migration": "0004578005bf6c6d70e4ac91725181cb9c8a70ccc5312b016c1d475f0aa10455"
+    },
+    {
+      "source": "scripts/p2l-ram-boot.py",
+      "sha256_before_migration": "1e12a0e21186f9eb6574dfed102d9c72f3fcda16e043002b33bc1358f3b3e091"
+    },
+    {
+      "source": "scripts/p2l-fel-prepare.py",
+      "sha256_before_migration": "9f3bc4ff4b2263854dcd89228bbc8615fe1f025a4a57c3cbc34fb30db74096c1"
+    },
+    {
+      "source": "scripts/p2l-decode-sram-log.py",
+      "sha256_before_migration": "4791e37ce2e7eb84b4d263e7d2dcfe312a0cc87884ab0cea1645434a01d3e43f"
+    },
+    {
+      "source": "tests/test_p2l_yocto.py",
+      "sha256_before_migration": "f874f75d96c421405abf82098b976025ea5ba21f0ff663b9f33b225d899c28ec"
+    },
+    {
+      "source": "tests/test_p2l_yocto_image.py",
+      "sha256_before_migration": "ba7c75c6fe1cbcc548e8ee56405999f574b4442919250d460c75c61c8a318b9e"
+    },
+    {
+      "source": "tests/test_p2l_yocto_sources.py",
+      "sha256_before_migration": "c5a3e9fe031232e448fe42f768dfb66c954de6349d7ff176111973f0c8a12b11"
+    },
+    {
+      "source": "tests/test_p2l_ram.py",
+      "sha256_before_migration": "431377eccb50c5592f9f29ac5db4af5580e0be178b8d54b0d88594be5e8471ce"
+    },
+    {
+      "source": "tests/test_musb_pending_out.py",
+      "sha256_before_migration": "31de8f377dde2de5891b632b8d89ee0aa54f5fc71332bfbc3ba1410c4eddbb4c"
+    },
+    {
+      "source": "tests/musb_pending_out.c",
+      "sha256_before_migration": "cab3e482fb3d0357a44f65515096ea20cf5f55dc118dcba1fb5be2f0c21518b1"
+    },
+    {
+      "source": "tests/yocto_adbd_ffs_lifecycle.c",
+      "sha256_before_migration": "6db9b0f88329593522ebea805050f45eb71941432e83605acd0dd9012c2d28d7"
+    },
+    {
+      "source": "loader/spi.c",
+      "sha256_before_migration": "67856fe01384249e1506dddd811389378a4bc24f69858664ef4a81524b00ec59"
+    },
+    {
+      "source": "loader/Makefile",
+      "sha256_before_migration": "04d01b048089db51a26d4758f10a58faaf05676be2f23ff6e4f25cb7c53dc4ab"
+    },
+    {
+      "source": "loader/link.ld",
+      "sha256_before_migration": "799a4b5329165fbb1a210c5a39488dbc23c9e555b25ec5ada86264583c41afb3"
+    },
+    {
+      "source": "loader/start.S",
+      "sha256_before_migration": "681b8d21e2167b89ebd3febfd22fcb777218056f899ad463095a11727299efc9"
+    },
+    {
+      "source": "loader/loader.h",
+      "sha256_before_migration": "fe4d5d246b67841cc08ed5112d0c556ea2331d77ae82fe04b2fa5ad6a23027e5"
+    },
+    {
+      "source": "loader/main.c",
+      "sha256_before_migration": "6beba056ad40d40da581f8f11c56aec36d4a2e61552dec8d9a702ea904771596"
+    },
+    {
+      "source": "loader/start_return.S",
+      "sha256_before_migration": "3d92e1a7fdd393e5140066b7c94dd8793dc7f6653cf9f67b0c552587d2e8c84d"
+    },
+    {
+      "source": "loader/mkimage.py",
+      "sha256_before_migration": "e5e8fad85dc5028b5cdcfaa989d3c19006482fae4c9e15f30b8a45642f10e329"
+    },
+    {
+      "source": "loader/emu_boot.py",
+      "sha256_before_migration": "e2242c62621056a310146e74c558fa4426df660e08d7d0c3833081be34c53ea2"
+    },
+    {
+      "source": "loader/emu_test.py",
+      "sha256_before_migration": "d3ca44bd5346ad52102f239cdf226b264ba41724c1abc9c14a5b77f0a17ee132"
+    },
+    {
+      "source": "loader/mmu.c",
+      "sha256_before_migration": "aafadffb834ba3e1b4649e07655736c776ddb3f52d646b63db3cb4795f9cb8bf"
+    },
+    {
+      "source": "loader/boot.c",
+      "sha256_before_migration": "ac30e580ec8ee092c594925a59d5335e9cb0b9c10e055e3e8485bac599ebc9c9"
+    }
+  ]
+}

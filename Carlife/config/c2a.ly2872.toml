@@ -1,0 +1,30 @@
+# RAM acceptance sample. Start catplay_c2a from a /tmp directory containing this as c2a.toml.
+# The system must provide the same active network; the application does not configure the AP.
+debug = false
+persist_dir = "/tmp/p2l"
+
+[mfi]
+selftest = true
+[mfi.i2c]
+bus_offset = 3
+dev_addr = 16
+timeout_ms = 2000
+
+[bluetooth]
+enabled = false
+device = "hci0"
+name = "CatPlay P2L"
+
+[wifi]
+enabled = false
+device = "wlan0"
+
+[wifi_network]
+ssid = "P2L-ly2872"
+password = "change-me-before-use"
+wpa = true
+channel = 36
+
+[gadget]
+enabled = true
+pinned = false

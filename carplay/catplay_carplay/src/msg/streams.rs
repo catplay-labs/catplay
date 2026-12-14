@@ -17,6 +17,8 @@ plist_enum_repr! {
         // Modern CarPlay
         /// Secondary display, such as an instrument cluster (requires the `altScreen` controller feature).
         AltScreen = 111,
+        /// Receive-only encrypted iAP2 DataStream; outbound iAP2 uses the event socket.
+        Data = 130,
         /*AuxOutAudio = 106,
         AuxInAudio = 107,
         MainAudioWithRedundancy = 104,

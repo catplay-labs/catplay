@@ -1,0 +1,160 @@
+From: P2L Linux system integration
+Subject: [PATCH] adbd: retain FunctionFS control across bulk reconnects
+
+Port the RAM-proven Debian adbd lifecycle fix to OE android-5.1.1_r37,
+after OE's Superspeed descriptor patch. Keep the upstream V2/V1 descriptor
+negotiation, report actual failures, and retain ep0 on bulk open failure.
+
+Upstream-Status: Inappropriate [V851S development gadget integration]
+
+--- a/adb/usb_linux_client.c
++++ b/adb/usb_linux_client.c
+@@ -378,7 +378,7 @@
+ }
+ 
+ 
+-static void init_functionfs(struct usb_handle *h)
++static int init_functionfs(struct usb_handle *h)
+ {
+     ssize_t ret;
+     struct desc_v1 v1_descriptor = {};
+@@ -400,65 +400,58 @@
+     v2_descriptor.os_prop_header = os_prop_header;
+     v2_descriptor.os_prop_values.guid = os_desc_guid;
+ 
+-    if (h->control < 0) { // might have already done this before
+-        D("OPENING %s\n", USB_FFS_ADB_EP0);
++    /* ep0 owns the FunctionFS descriptors for the entire daemon lifetime. */
++    if (h->control < 0) {
+         h->control = adb_open(USB_FFS_ADB_EP0, O_RDWR);
+         if (h->control < 0) {
+-            D("[ %s: cannot open control endpoint: errno=%d]\n", USB_FFS_ADB_EP0, errno);
+-            goto err;
++            fprintf(stderr, "adbd: open FunctionFS ep0: %s\n", strerror(errno));
++            return -1;
+         }
+-
+         ret = adb_write(h->control, &v2_descriptor, sizeof(v2_descriptor));
+         if (ret < 0) {
+-            D("[ %s: write v2_descriptor failed: errno=%d ]\n", USB_FFS_ADB_EP0, errno);
++            fprintf(stderr, "adbd: write FunctionFS V2 descriptors: %s; trying V1\n", strerror(errno));
+             v1_descriptor.header.magic = cpu_to_le32(FUNCTIONFS_DESCRIPTORS_MAGIC);
+             v1_descriptor.header.length = cpu_to_le32(sizeof(v1_descriptor));
+             v1_descriptor.header.fs_count = 3;
+             v1_descriptor.header.hs_count = 3;
+             v1_descriptor.fs_descs = fs_descriptors;
+             v1_descriptor.hs_descs = hs_descriptors;
+-	    ret = adb_write(h->control, &v1_descriptor, sizeof(v1_descriptor));
+-	    if (ret < 0) {
+-		D("[ %s: failed to write USB descriptors]\n", USB_FFS_ADB_EP0);
+-		goto err;
+-	    }
++            ret = adb_write(h->control, &v1_descriptor, sizeof(v1_descriptor));
++            if (ret != sizeof(v1_descriptor)) {
++                fprintf(stderr, "adbd: write FunctionFS V1 descriptors: result=%zd errno=%d (%s)\n", ret, errno, strerror(errno));
++                goto control_error;
++            }
++        } else if (ret != sizeof(v2_descriptor)) {
++            fprintf(stderr, "adbd: short FunctionFS V2 descriptors: result=%zd\n", ret);
++            goto control_error;
+         }
+-
+         ret = adb_write(h->control, &strings, sizeof(strings));
+-        if (ret < 0) {
+-            D("[ %s: writing strings failed: errno=%d]\n", USB_FFS_ADB_EP0, errno);
+-            goto err;
++        if (ret != sizeof(strings)) {
++            fprintf(stderr, "adbd: write FunctionFS strings: result=%zd errno=%d (%s)\n", ret, errno, strerror(errno));
++            goto control_error;
+         }
+     }
+ 
+     h->bulk_out = adb_open(USB_FFS_ADB_OUT, O_RDWR);
+     if (h->bulk_out < 0) {
+-        D("[ %s: cannot open bulk-out ep: errno=%d ]\n", USB_FFS_ADB_OUT, errno);
+-        goto err;
+-    }
+-
++        fprintf(stderr, "adbd: open FunctionFS bulk-out: %s\n", strerror(errno));
++        return -1;
++    }
+     h->bulk_in = adb_open(USB_FFS_ADB_IN, O_RDWR);
+     if (h->bulk_in < 0) {
+-        D("[ %s: cannot open bulk-in ep: errno=%d ]\n", USB_FFS_ADB_IN, errno);
+-        goto err;
+-    }
+-
+-    return;
+-
+-err:
+-    if (h->bulk_in > 0) {
+-        adb_close(h->bulk_in);
+-        h->bulk_in = -1;
+-    }
+-    if (h->bulk_out > 0) {
+-        adb_close(h->bulk_out);
++        fprintf(stderr, "adbd: open FunctionFS bulk-in: %s\n", strerror(errno));
++        if (adb_close(h->bulk_out) < 0)
++            fprintf(stderr, "adbd: close FunctionFS bulk-out after open failure: %s\n", strerror(errno));
+         h->bulk_out = -1;
+-    }
+-    if (h->control > 0) {
+-        adb_close(h->control);
+-        h->control = -1;
+-    }
+-    return;
++        return -1;
++    }
++    return 0;
++
++control_error:
++    if (adb_close(h->control) < 0)
++        fprintf(stderr, "adbd: close incomplete FunctionFS ep0: %s\n", strerror(errno));
++    h->control = -1;
++    return -1;
+ }
+ 
+ static void *usb_ffs_open_thread(void *x)
+@@ -468,14 +461,12 @@
+     while (1) {
+         // wait until the USB device needs opening
+         adb_mutex_lock(&usb->lock);
+-        while (usb->control != -1 && usb->bulk_in != -1 && usb->bulk_out != -1)
++        while (usb->bulk_in != -1)
+             adb_cond_wait(&usb->notify, &usb->lock);
+         adb_mutex_unlock(&usb->lock);
+ 
+         while (1) {
+-            init_functionfs(usb);
+-
+-            if (usb->control >= 0 && usb->bulk_in >= 0 && usb->bulk_out >= 0)
++            if (init_functionfs(usb) == 0)
+                 break;
+ 
+             adb_sleep_ms(1000);
+@@ -573,11 +564,11 @@
+ 
+     adb_mutex_lock(&h->lock);
+ 
+-    // don't close ep0 here, since we may not need to reinitialize it with
+-    // the same descriptors again. if however ep1/ep2 fail to re-open in
+-    // init_functionfs, only then would we close and open ep0 again.
+-    adb_close(h->bulk_out);
+-    adb_close(h->bulk_in);
++    /* A bulk reconnect must not unregister the composite gadget via ep0. */
++    if (adb_close(h->bulk_out) < 0)
++        fprintf(stderr, "adbd: disconnect bulk-out: %s\n", strerror(errno));
++    if (adb_close(h->bulk_in) < 0)
++        fprintf(stderr, "adbd: disconnect bulk-in: %s\n", strerror(errno));
+     h->bulk_out = h->bulk_in = -1;
+ 
+     // notify usb_ffs_open_thread that we are disconnected
+@@ -600,7 +591,7 @@
+ 
+     h->control  = -1;
+     h->bulk_out = -1;
+-    h->bulk_out = -1;
++    h->bulk_in = -1;
+ 
+     adb_cond_init(&h->notify, 0);
+     adb_mutex_init(&h->lock, 0);

@@ -1,10 +1,8 @@
+use catplay_rcs::protocol::{IAP_DATASTREAM_UUID, derive_read_key};
 use async_trait::async_trait;
 use catplay_hap::{HomekitStorage, HomekitStorageRef};
 
-use catplay_iap2_client::{
-    CsmRemote,
-    tokio::{AsyncClient, AsyncClientDrain},
-};
+use catplay_iap2_client::{CsmRemote, tokio::AsyncClient};
 use catplay_mfi::MfiDevice;
 use catplay_plist::CachingSerializer;
 use catplay_tokio::{TcpHelper, UdpHelper};
@@ -32,10 +30,14 @@ use crate::{
     modes::AirPlayModeState,
     msg::{
         Command, CommandError, CommandIApSendMessage, ControllerFeature, ExtendedFeature, HevcInfo, InfoMessage, InfoMessageResponse,
-        InfoMessageTxtAirPlayResponse, InitialSetup, InitialSetupResponse, Setup, SetupResponse, StreamDescription, StreamDescriptionAudio,
-        StreamDescriptionResponse, StreamDescriptionScreen, StreamType, TeardownPayload,
+        InfoMessageTxtAirPlayResponse, InitialSetup, InitialSetupResponse, Setup, StreamDescription, StreamDescriptionAudio,
+        StreamDescriptionData, StreamDescriptionDataResponse, StreamDescriptionResponse, StreamDescriptionScreen, StreamType,
+        TeardownPayload,
     },
     pairing::PairingHelperRx,
+    rcs::{
+        IapOutput, RcsEvent, RcsTunnel, rollback_new,
+    },
     rtp::RtpReceiver,
     rtsp_frame::{HttpHeader, HttpStatus, RtspError, RtspMethod::*, RtspQueue, RtspRequest, RtspResponse, RtspResult},
     rtsp_session::{RtspReceiverCallback, RtspReceiverEvent, RtspReceiverEventResult},
@@ -63,6 +65,7 @@ impl AirPlayReceiverState {
 #[derive(AsyncShutdown, EventSleeper, EventReconciler)]
 #[reconcile_error(RtspError)]
 #[reconcile_func(reconcile_close_status, |e: AirPlayReceiverSessionError| RtspError::foreign(e))]
+#[reconcile_func(receive_iap2)]
 #[reconcile_func(flush_iap2)]
 #[reconcile_func(reconcile_event_loop)]
 pub struct AirPlayReceiver {
@@ -145,9 +148,59 @@ struct Streams {
     #[reconcile]
     iap2: Option<AsyncClient>,
     #[sleep]
-    iap2_drain: Option<AsyncClientDrain>,
+    #[shutdown]
+    iap2_output: IapOutput,
+    #[sleep]
+    #[shutdown(take)]
+    iap2_tunnel: Option<RcsTunnel>,
 
     handle: Option<AirPlayReceiverHandleRef>,
+}
+
+struct SetupSnapshot {
+    main_audio: bool,
+    alt_audio: bool,
+    screen: bool,
+    alt_screen: bool,
+    iap2: bool,
+    iap2_tunnel: bool,
+}
+
+impl Streams {
+    fn setup_snapshot(&self) -> SetupSnapshot {
+        SetupSnapshot {
+            main_audio: self.main_audio.is_some(),
+            alt_audio: self.alt_audio.is_some(),
+            screen: self.screen.is_some(),
+            alt_screen: self.alt_screen.is_some(),
+            iap2: self.iap2.is_some(),
+            iap2_tunnel: self.iap2_tunnel.is_some(),
+        }
+    }
+
+    async fn rollback_setup(&mut self, before: &SetupSnapshot) {
+        rollback_new(before.main_audio, &mut self.main_audio).await;
+        rollback_new(before.alt_audio, &mut self.alt_audio).await;
+        rollback_new(before.screen, &mut self.screen).await;
+        rollback_new(before.alt_screen, &mut self.alt_screen).await;
+        rollback_new(before.iap2_tunnel, &mut self.iap2_tunnel).await;
+        if !before.iap2 {
+            self.iap2_output.shutdown().await;
+            rollback_new(false, &mut self.iap2).await;
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct ReceiverSetupResponse {
+    streams: Vec<ReceiverStreamResponse>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum ReceiverStreamResponse {
+    Media(StreamDescriptionResponse),
+    Data(StreamDescriptionDataResponse),
 }
 
 #[async_trait]
@@ -494,6 +547,16 @@ impl AirPlayReceiver {
                         matched = true;
                     }
                 }
+                StreamType::Data => {
+                    if let Some(mut tunnel) = self.streams.iap2_tunnel.take() {
+                        tunnel.shutdown().await;
+                        matched = true;
+                    }
+                    self.streams.iap2_output.shutdown().await;
+                    if let Some(mut client) = self.streams.iap2.take() {
+                        client.shutdown().await;
+                    }
+                }
                 _ => {}
             }
 
@@ -506,18 +569,8 @@ impl AirPlayReceiver {
     }
 
     async fn respond_info(&mut self, req: &RtspRequest, resp: &mut RtspResponse) -> RtspResult<()> {
-        let bon = Self::bonjour(self.profile, self.homekit.clone(), self.mac_addr);
+        let mut bon = Self::bonjour(self.profile, self.homekit.clone(), self.mac_addr);
 
-        if let Ok(info) = req.get_plist::<InfoMessage>()
-            && info
-                .qualifier
-                .as_ref()
-                .is_some_and(|q| q.iter().any(|v| v == "txtAirPlay"))
-        {
-            return resp.set_plist(InfoMessageTxtAirPlayResponse {
-                txt_airplay: bon.to_rtsp_info_string().into(),
-            });
-        }
 
         let mut r = InfoMessageResponse {
             status_flags: AirPlayStatus::AUDIO,
@@ -527,7 +580,7 @@ impl AirPlayReceiver {
             } else {
                 vec![]
             },
-            device_id: bon.deviceid,
+            device_id: bon.deviceid.clone(),
             firmware_revision: "1.0".into(),
             hardware_revision: "1.0".into(),
             keep_alive_low_power: true,
@@ -552,6 +605,20 @@ impl AirPlayReceiver {
         Self::setup_audio_defaults(&mut r);
 
         self.sink.on_info(&mut r).await;
+        bon.features=r.features;
+        bon.model=r.model.clone();
+        if let Some(version)=&r.protocol_version{bon.protovers=version.clone();}
+        if let Ok(info) = req.get_plist::<InfoMessage>()
+            && info
+                .qualifier
+                .as_ref()
+                .is_some_and(|q| q.iter().any(|v| v == "txtAirPlay"))
+        {
+            return resp.set_plist(InfoMessageTxtAirPlayResponse {
+                txt_airplay: bon.to_rtsp_info_string().into(),
+            });
+        }
+
         self.modes = AirPlayModeState::new(&r.modes);
 
         if self.features.contains(AirPlayFeature::CAR) && Self::CARPLAY_FORCE_HEVC {
@@ -562,7 +629,9 @@ impl AirPlayReceiver {
 
     async fn respond_setup(&mut self, req: &RtspRequest, resp: &mut RtspResponse) -> RtspResult<()> {
         match self.state {
-            AirPlayReceiverState::InitialSetup => return self.respond_setup_initial(req, resp).await,
+            AirPlayReceiverState::InitialSetup => {
+                return self.respond_setup_initial(req, resp).await;
+            }
             AirPlayReceiverState::PreRecord | AirPlayReceiverState::PostRecord => {}
             _ => return Err(HttpStatus::BadRequest)?,
         }
@@ -570,13 +639,29 @@ impl AirPlayReceiver {
         let data: Setup = req.get_plist()?;
         debug!("plist data: {data:?}");
 
-        let mut streams_resp = SetupResponse::default();
-        for stream in data.streams {
-            let sdr = self.setup_stream(stream).await?;
-            streams_resp.streams.push(sdr);
-        }
+        let before = self.streams.setup_snapshot();
+        let result = async {
+            let mut streams_resp = ReceiverSetupResponse { streams: Vec::new() };
+            for stream in data.streams {
+                let sdr = match stream {
+                    StreamDescription::Data(stream) => ReceiverStreamResponse::Data(self.setup_iap2_data(stream).await?),
+                    stream => ReceiverStreamResponse::Media(self.setup_stream(stream).await?),
+                };
+                streams_resp.streams.push(sdr);
+            }
+            resp.set_plist(streams_resp)
+        }.await;
 
-        resp.set_plist(streams_resp)
+        if let Err(error) = result {
+            warn!("Rolling back streams created by failed SETUP: {error:?}");
+            self.streams.rollback_setup(&before).await;
+            return Err(error);
+        }
+        if !before.iap2_tunnel && self.streams.iap2_tunnel.is_some() {
+            self.streams.iap2_output.select_data();
+            info!("RCS type130 SETUP committed; waiting for data peer before iAP2 output");
+        }
+        Ok(())
     }
 
     async fn init_iap2(&mut self, _handle: AirPlayReceiverHandleRef) {
@@ -589,19 +674,38 @@ impl AirPlayReceiver {
         }
 
         let (client, drain) = AsyncClient::new(false, CsmRemote::airplay(), _sink);
-        self.streams.iap2_drain.replace(drain);
+        self.streams.iap2_output = IapOutput::new(drain);
         self.streams.iap2.replace(client);
     }
 
+    async fn receive_iap2(&mut self) -> RtspResult<()> {
+        let Some(tunnel) = self.streams.iap2_tunnel.as_mut() else {
+            return Ok(());
+        };
+        if let Some(event) = tunnel.take() {
+            match event? {
+                RcsEvent::Connected => self.streams.iap2_output.connected(),
+                RcsEvent::Iap(bytes) => {
+                    let client = self
+                        .streams
+                        .iap2
+                        .as_mut()
+                        .expect("RCS SETUP requires an iAP2 client");
+                    tunnel.feed_iap(&bytes, client)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn flush_iap2(&mut self) -> RtspResult<()> {
+        self.streams.iap2_output.finish_command()?;
         if let Some(handle) = self.streams.handle.as_mut()
-            && let Some(drain) = self.streams.iap2_drain.as_mut()
-            && let Some(packet) = drain.take()
+            && let Some(packet) = self.streams.iap2_output.take_bytes()
         {
-            debug!("Forwarding iAP2 packet");
-            let fut = handle.send_command(Command::IApSendMessage(CommandIApSendMessage {
-                data: packet.into_inner().into(),
-            }))?;
+            debug!("Forwarding RCS iAP2 packet over encrypted event channel, bytes={}", packet.len());
+            let fut = handle.send_command(Command::IApSendMessage(CommandIApSendMessage { data: packet.into() }))?;
+            self.streams.iap2_output.start_command(fut);
         }
 
         Ok(())
@@ -662,7 +766,9 @@ impl AirPlayReceiver {
             media_clock.boxed(),
         );
 
-        let (helper, local) = spawn_fork("screen_rx", move || TcpHelper::accept_timeout(bind_ip, Self::TCP_REVERSE_CONN_TIMEOUT, recv))?;
+        let (helper, local) = spawn_fork("screen_rx", move || {
+            TcpHelper::accept_timeout(bind_ip, Self::TCP_REVERSE_CONN_TIMEOUT, recv)
+        })?;
         match stream_type {
             StreamType::AltScreen => self.streams.alt_screen.replace(helper),
             _ => self.streams.screen.replace(helper),
@@ -671,7 +777,9 @@ impl AirPlayReceiver {
         Ok(StreamDescriptionResponse::new_screen(stream_type, local.port()))
     }
 
-    async fn setup_audio(&mut self, mut stream: StreamDescriptionAudio) -> RtspResult<StreamDescriptionResponse> {
+    async fn setup_audio(&mut self, stream: StreamDescriptionAudio) -> RtspResult<StreamDescriptionResponse> {
+        // The sink policy, recorder, and RTP receiver use DiPlay's microphone request policy.
+        let duplex = stream.is_duplex();
         let audio_stream = match stream.stream_type {
             StreamType::GeneralAudio | StreamType::MainAudio | StreamType::MainHighAudio => &mut self.streams.main_audio,
             StreamType::AltAudio => &mut self.streams.alt_audio,
@@ -687,9 +795,7 @@ impl AirPlayReceiver {
         let mut record_codec = None;
         let mut record_sink = None;
 
-        // Sanity: clamp to 32..2000ms to prevent insane memory allocations
-        stream.audio_latency_ms = stream.audio_latency_ms.clamp(32, 2000);
-        let latency = Duration::from_millis(stream.audio_latency_ms);
+        let latency = self.sink.audio_startup_latency(stream.stream_type, audio_type, duplex, Duration::from_millis(stream.audio_latency_ms.clamp(32, 2000)));
 
         let codec = match RtpReceiver::init_codec(&stream) {
             Ok(v) => v,
@@ -707,7 +813,7 @@ impl AirPlayReceiver {
                 audio_type,
                 stream.audio_format,
                 codec.output_type(),
-                stream.input,
+                duplex,
             )
             .await
         {
@@ -718,7 +824,7 @@ impl AirPlayReceiver {
             }
         };
 
-        if stream.input {
+        if duplex {
             warn!("Setting up microphone stream, format {:?}", stream.audio_format);
             let codec = match RtpReceiver::init_codec_record(&stream) {
                 Ok(v) => v,
@@ -744,7 +850,7 @@ impl AirPlayReceiver {
             record_codec.replace(codec);
         }
 
-        let receiver = match RtpReceiver::new(
+        let receiver = match RtpReceiver::new_with_startup(
             self.bind_ip,
             self.peer_ip,
             self.stream_encryption,
@@ -753,6 +859,7 @@ impl AirPlayReceiver {
             sink,
             record_codec,
             record_sink,
+            latency,
         ) {
             Ok(v) => v,
             Err(err) => {
@@ -788,6 +895,47 @@ impl AirPlayReceiver {
             StreamDescription::Screen(v) => self.setup_screen(v).await,
             _ => Err(RtspError::Code(HttpStatus::NotAcceptable)),
         }
+    }
+
+    async fn setup_iap2_data(&mut self, stream: StreamDescriptionData) -> RtspResult<StreamDescriptionDataResponse> {
+        if stream.stream_type != StreamType::Data
+            || !stream
+                .client_type_uuid
+                .eq_ignore_ascii_case(IAP_DATASTREAM_UUID)
+            || stream.control_type.is_some_and(|kind| kind != 2)
+        {
+            return Err(RtspError::Code(HttpStatus::NotAcceptable));
+        }
+        if self.streams.iap2_tunnel.is_some() {
+            return Err(RtspError::StreamConflict(StreamType::Data));
+        }
+        let secret = self
+            .pairing
+            .shared_secret()
+            .ok_or(RtspError::NotEncrypted)?;
+        if self.streams.iap2.is_none() {
+            // A per-stream TEARDOWN disposed the previous client/session.
+            let handle = self
+                .streams
+                .handle
+                .as_ref()
+                .expect("initial SETUP precedes data SETUP")
+                .clone();
+            self.init_iap2(handle).await;
+        }
+        if self.streams.iap2.is_none() {
+            return Err(RtspError::NotSupported);
+        }
+        let key = derive_read_key(&secret, stream.seed).map_err(RtspError::foreign)?;
+        let mut bind = self.bind_ip;
+        bind.set_port(0);
+        let (tunnel, port) = RcsTunnel::bind(bind, self.peer_ip.ip(), key).await?;
+        self.streams.iap2_tunnel = Some(tunnel);
+        info!(
+            "RCS type130 SETUP prepared uuid={} streamID=1 dataPort={port}",
+            stream.client_type_uuid
+        );
+        Ok(StreamDescriptionDataResponse::new(port, stream.stream_connection_id))
     }
 
     async fn respond_setup_initial(&mut self, req: &RtspRequest, resp: &mut RtspResponse) -> RtspResult<()> {
@@ -996,7 +1144,12 @@ impl AirPlayReceiver {
             }
             Command::IApSendMessage(cmd) => {
                 if let Some(iap2) = self.streams.iap2.as_mut() {
-                    iap2.read_frame_buf(&cmd.data);
+                    let received = iap2.read_frame_buf_checked(&cmd.data).map_err(RtspError::foreign)?;
+                    if received && self.pairing.shared_secret().is_some() {
+                        // Actual paired legacy command input activates replies only while
+                        // type130 has not been selected for this session.
+                        self.streams.iap2_output.legacy_input();
+                    }
                 } else {
                     warn!("Ignoring incoming iAP2 data because pipe is inactive");
                 }

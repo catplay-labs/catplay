@@ -1,0 +1,11 @@
+/build/
+/out/
+/backups/
+/evidence/
+__pycache__/
+*.pyc
+/loader/*.o
+/loader/*.elf
+/loader/*.bin
+/loader/*.img
+/loader/*.disasm.txt

@@ -1,0 +1,89 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+log() { printf 'p2l-service %s: %s\n' "$1" "$2" >&2; }
+wait_path() {
+    path=$1
+    elapsed=0
+    while [ ! -e "$path" ] && [ "$elapsed" -lt 20 ]; do
+        sleep 1
+        elapsed=$((elapsed + 1))
+    done
+    if [ ! -e "$path" ]; then
+        log "$service" "timed out waiting for $path"
+        return 1
+    fi
+}
+service=$1
+case "$service" in
+    dbus)
+        if [ -e /run/p2l/persist-ready ]; then
+            ln -sf /persist/system/machine-id /var/lib/dbus/machine-id
+        else
+            log dbus "persistence unavailable; recovery D-Bus identity is temporary"
+            dbus-uuidgen --ensure=/var/lib/dbus/machine-id
+        fi
+        exec dbus-daemon --system --nofork --nopidfile
+        ;;
+    bluetooth)
+        if [ -e /etc/p2l/business ] && [ ! -e /run/p2l/persist-ready ]; then
+            log bluetooth "persistent state unavailable; refusing to create RAM-only pairings"
+            exit 1
+        fi
+        wait_path /run/dbus/system_bus_socket
+        exec /usr/libexec/bluetooth/bluetoothd -n -f /etc/p2l/bluetooth-main.conf
+        ;;
+    wifi)
+        . /etc/p2l/board.conf
+        wait_path /sys/class/net/"$P2L_WIFI_IFACE"
+        /usr/sbin/p2l-device network-init
+        # Built-in cfg80211 requests its database before the EROFS is mounted.
+        # Retry through nl80211 now that the signed database is available.
+        iw reg reload || {
+            status=$?
+            log wifi "regulatory database reload failed ($status)"
+            exit "$status"
+        }
+        ip addr replace 192.168.50.2/24 dev "$P2L_WIFI_IFACE"
+        ip link set "$P2L_WIFI_IFACE" up
+        touch /run/p2l/udhcpd.leases
+        hostapd /etc/p2l/hostapd.conf &
+        ap_pid=$!
+        cleanup() {
+            for daemon in "$dhcp_pid" "$ap_pid"; do
+                if kill -0 "$daemon" 2>/dev/null; then
+                    if ! kill "$daemon"; then log wifi "failed to stop daemon pid $daemon"; fi
+                fi
+                if wait "$daemon"; then status=0; else status=$?; fi
+                log wifi "daemon pid $daemon reaped (status $status)"
+            done
+        }
+        # Run DHCP alongside hostapd without depending on any business process.
+        udhcpd -f /etc/p2l/udhcpd.conf &
+        dhcp_pid=$!
+        trap cleanup EXIT
+        trap 'exit 0' HUP INT TERM
+        while kill -0 "$ap_pid" 2>/dev/null && kill -0 "$dhcp_pid" 2>/dev/null; do sleep 1; done
+        log wifi "hostapd or udhcpd exited; restarting Wi-Fi services"
+        exit 1
+        ;;
+    ssh)
+        if [ -e /run/p2l/persist-ready ]; then
+            key=/persist/system/dropbear_ed25519_host_key
+        else
+            log ssh "persistence unavailable; recovery SSH key is temporary"
+            key=/run/p2l/dropbear_ed25519_host_key
+        fi
+        if [ ! -s "$key" ]; then
+            # Dropbear atomically links its own unique temporary key to the target.
+            dropbearkey -t ed25519 -f "$key"
+            chmod 0600 "$key"
+            sync
+        fi
+        exec dropbear -F -E -B -r "$key"
+        ;;
+    web)
+        exec /usr/bin/p2l-system-web
+        ;;
+    *) log "$service" "unknown system service"; exit 2 ;;
+esac

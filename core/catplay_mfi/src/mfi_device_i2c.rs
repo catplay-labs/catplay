@@ -1,266 +1,310 @@
-use log::debug;
-use std::fs::{File, OpenOptions};
-use std::io;
-use std::os::fd::{AsRawFd, RawFd};
-use std::sync::Mutex;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+// SPDX-FileCopyrightText: 2025-2026 Lasse Heitgres
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms: see NOTICE
+
+//! Hardware-only MFi. These synchronous trait methods belong on blocking workers.
+//!
+//! Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
+//! Adapted from commit 35223bff6ac9e6da2372e6eaa512fd3b87be95b0:
+//! - native/crates/iap2-mfi/src/lib.rs: register, challenge and timing constants.
+//! - native/crates/iap2-mfi/src/linux.rs: set_slave, retry, read_reg,
+//!   write_reg, read_len, protocol_major, read_certificate and
+//!   generate_challenge_response. Bus discovery, GPIO and file keys are omitted.
+//! I/O failures retain context instead of becoming booleans. Initialization
+//! caches the protocol and certificate, and authentication starts exactly once.
 
 use crate::{MfiDevice, MfiI2cError, MfiResult};
+use std::{
+    backtrace::Backtrace,
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
+    os::fd::AsRawFd,
+    sync::Mutex,
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
-const I2C_RDWR: libc::Ioctl = 0x0707;
-const I2C_M_RD: u16 = 0x0001;
-const RETRY_DELAY_US: u64 = 5_000; // 5 ms
-const DEADLINE: Duration = Duration::from_secs(2);
+const CHALLENGE_MIN: usize = 1;
+const CHALLENGE_MAX: usize = 128;
+const REG_PROTOCOL_MAJOR: u8 = 0x02;
+const REG_ERROR_CODE: u8 = 0x05;
+const REG_AUTH_CONTROL_STATUS: u8 = 0x10;
+const REG_SIGNATURE_LENGTH: u8 = 0x11;
+const REG_SIGNATURE_DATA: u8 = 0x12;
+const REG_CHALLENGE_LENGTH: u8 = 0x20;
+const REG_CHALLENGE_DATA: u8 = 0x21;
+const REG_CERT_LENGTH: u8 = 0x30;
+const REG_CERT_DATA: u8 = 0x31;
+const AUTH_START: u8 = 0x01;
+const AUTH_DONE: u8 = 0x10;
+const BUSY_RETRY: Duration = Duration::from_micros(500);
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const AUTH_POLL: Duration = Duration::from_millis(10);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(3);
+const I2C_SLAVE: libc::c_ulong = 0x0703;
 
-#[repr(C)]
-struct I2cMessage {
-    addr: u16,
-    flags: u16,
-    len: u16,
-    buf: *mut u8,
+// File and the regression fake use the same Read/Write protocol implementation.
+trait I2cIo: Read + Write + Send {}
+impl<T: Read + Write + Send> I2cIo for T {}
+
+struct Hardware {
+    file: Box<dyn I2cIo>,
+    bus: u32,
+    address: u8,
 }
 
-#[repr(C)]
-struct I2cRdwrData {
-    msgs: *mut I2cMessage,
-    nmsgs: u32,
-}
-
-fn checked_i2c_len(len: usize) -> io::Result<u16> {
-    u16::try_from(len).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "I2C message exceeds 65535 bytes"))
-}
-
-fn transfer(fd: RawFd, messages: &mut [I2cMessage]) -> io::Result<()> {
-    let mut data = I2cRdwrData {
-        msgs: messages.as_mut_ptr(),
-        nmsgs: u32::try_from(messages.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many I2C messages"))?,
-    };
-
-    // SAFETY: data points to messages valid for this call, and every message buffer
-    // remains alive and writable as indicated by its flags until ioctl returns.
-    let result = unsafe { libc::ioctl(fd, I2C_RDWR, &mut data) };
-    if result < 0 {
-        return Err(io::Error::last_os_error());
+impl Hardware {
+    fn io_error(&self, reg: u8, operation: &str, attempts: usize, error: &io::Error) -> MfiI2cError {
+        MfiI2cError::Other(format!(
+            "MFi I2C {operation} bus={} address=0x{:02x} reg=0x{reg:02x} attempts={attempts}: {error:?}; backtrace={}",
+            self.bus,
+            self.address,
+            Backtrace::force_capture()
+        ))
     }
-    if result as usize != messages.len() {
-        return Err(io::Error::other(format!(
-            "incomplete I2C transfer: {result}/{} messages",
-            messages.len()
+
+    // Adapted from LIVI I2cCoprocessor::retry; each error remains observable.
+    fn retry(
+        &mut self,
+        reg: u8,
+        operation: &str,
+        deadline: Instant,
+        mut op: impl FnMut(&mut dyn I2cIo) -> io::Result<()>,
+    ) -> MfiResult<()> {
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            match op(self.file.as_mut()) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    let retry = Instant::now() < deadline;
+                    log::warn!(
+                        "MFi I2C {operation} bus={} address=0x{:02x} reg=0x{reg:02x} attempt={attempts} retry={retry} error={error:?}; backtrace={}",
+                        self.bus,
+                        self.address,
+                        Backtrace::capture()
+                    );
+                    if !retry {
+                        return Err(self.io_error(reg, operation, attempts, &error));
+                    }
+                    sleep(BUSY_RETRY);
+                }
+            }
+        }
+    }
+
+    // Select and read are separate syscalls, as in LIVI, with independent retries.
+    // A read NACK never repeats an already successful register selection.
+    fn read_reg_until(&mut self, reg: u8, n: usize, deadline: Instant) -> MfiResult<Vec<u8>> {
+        self.retry(reg, "register select", deadline, |file| file.write_all(&[reg]))?;
+        let mut buf = vec![0; n];
+        self.retry(reg, "read", deadline, |file| file.read_exact(&mut buf))?;
+        Ok(buf)
+    }
+
+    fn read_reg(&mut self, reg: u8, n: usize) -> MfiResult<Vec<u8>> {
+        // LIVI gives each I/O phase its own timeout. Time spent waking/selecting
+        // the chip must not consume the following read's retry window.
+        self.retry(reg, "register select", Instant::now() + IO_TIMEOUT, |file| file.write_all(&[reg]))?;
+        let mut bytes = vec![0; n];
+        self.retry(reg, "read", Instant::now() + IO_TIMEOUT, |file| file.read_exact(&mut bytes))?;
+        Ok(bytes)
+    }
+
+    fn write_reg(&mut self, reg: u8, data: &[u8]) -> MfiResult<()> {
+        let mut frame = Vec::with_capacity(data.len() + 1);
+        frame.push(reg);
+        frame.extend_from_slice(data);
+        self.retry(reg, "write", Instant::now() + IO_TIMEOUT, |file| file.write_all(&frame))
+    }
+
+    fn read_len(&mut self, reg: u8) -> MfiResult<usize> {
+        let value = self.read_reg(reg, 2)?;
+        let size = u16::from_be_bytes([value[0], value[1]]) as usize;
+        if size == 0 {
+            return Err(MfiI2cError::Other(format!(
+                "MFi zero data length bus={} address=0x{:02x} reg=0x{reg:02x}",
+                self.bus, self.address
+            )));
+        }
+        Ok(size)
+    }
+
+    fn certificate(&mut self) -> MfiResult<Vec<u8>> {
+        let size = self.read_len(REG_CERT_LENGTH)?;
+        self.read_reg(REG_CERT_DATA, size)
+    }
+
+    fn start_auth(&mut self) -> MfiResult<()> {
+        let frame = [REG_AUTH_CONTROL_STATUS, AUTH_START];
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            match self.file.write(&frame) {
+                Ok(written) if written == frame.len() => return Ok(()),
+                Ok(written) => {
+                    let error = io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        format!("AUTH_START short write {written}/{}", frame.len()),
+                    );
+                    return Err(self.io_error(REG_AUTH_CONTROL_STATUS, "AUTH_START write", attempts, &error));
+                }
+                Err(error) => {
+                    // Linux I2C reports address/data NACK as ENXIO/EREMOTEIO (121).
+                    // A busy chip can NACK after CHALLENGE_DATA. Retry until ACK;
+                    // an acknowledged START is never repeated during polling.
+                    let retry = matches!(error.raw_os_error(), Some(libc::ENXIO | 121)) && Instant::now() < deadline;
+                    log::warn!(
+                        "MFi I2C AUTH_START bus={} address=0x{:02x} attempt={attempts} retry={retry} error={error:?}; backtrace={}",
+                        self.bus,
+                        self.address,
+                        Backtrace::capture()
+                    );
+                    if !retry {
+                        return Err(self.io_error(REG_AUTH_CONTROL_STATUS, "AUTH_START write", attempts, &error));
+                    }
+                    sleep(BUSY_RETRY);
+                }
+            }
+        }
+    }
+
+    fn wait_for_signature(&mut self, deadline: Instant) -> MfiResult<()> {
+        let mut polls = 0;
+        loop {
+            polls += 1;
+            let status = self.read_reg_until(REG_AUTH_CONTROL_STATUS, 1, deadline)?[0];
+            if status == AUTH_DONE {
+                return Ok(());
+            }
+            if status & 0x80 != 0 {
+                let code = self
+                    .read_reg_until(REG_ERROR_CODE, 1, deadline)
+                    .map_err(|error| {
+                        MfiI2cError::Other(format!(
+                            "MFi authentication failed bus={} address=0x{:02x} reg=0x{REG_AUTH_CONTROL_STATUS:02x} polls={polls} status=0x{status:02x}; error-code read failed: {error}",
+                            self.bus, self.address
+                        ))
+                    })?[0];
+                return Err(MfiI2cError::Other(format!(
+                    "MFi authentication failed bus={} address=0x{:02x} reg=0x{REG_AUTH_CONTROL_STATUS:02x} polls={polls} status=0x{status:02x} code=0x{code:02x}",
+                    self.bus, self.address
+                )));
+            }
+            // In particular, 0x20 is pending, not a reason to start again.
+            let retry = Instant::now() < deadline;
+            log::debug!(
+                "MFi authentication pending bus={} address=0x{:02x} reg=0x{REG_AUTH_CONTROL_STATUS:02x} poll={polls} status=0x{status:02x} retry={retry}",
+                self.bus,
+                self.address
+            );
+            if !retry {
+                return Err(MfiI2cError::Other(format!(
+                    "MFi authentication timeout bus={} address=0x{:02x} reg=0x{REG_AUTH_CONTROL_STATUS:02x} polls={polls} status=0x{status:02x}",
+                    self.bus, self.address
+                )));
+            }
+            sleep(AUTH_POLL);
+        }
+    }
+
+    fn sign(&mut self, challenge: &[u8]) -> MfiResult<Vec<u8>> {
+        let n = challenge.len();
+        if !(CHALLENGE_MIN..=CHALLENGE_MAX).contains(&n) {
+            return Err(MfiI2cError::Other(format!(
+                "MFi challenge must be 1..=128 bytes, got {n}; bus={} address=0x{:02x}",
+                self.bus, self.address
+            )));
+        }
+        self.write_reg(REG_CHALLENGE_LENGTH, &(n as u16).to_be_bytes())?;
+        self.write_reg(REG_CHALLENGE_DATA, challenge)?;
+        self.start_auth()?;
+
+        sleep(AUTH_POLL);
+        self.wait_for_signature(Instant::now() + AUTH_TIMEOUT)?;
+        let size = self.read_len(REG_SIGNATURE_LENGTH)?;
+        self.read_reg(REG_SIGNATURE_DATA, size)
+    }
+}
+
+// Adapted from LIVI set_slave: I2C_SLAVE expects a scalar, never an address pointer.
+fn set_slave(file: &File, bus: u32, address: u8) -> MfiResult<()> {
+    // SAFETY: file is open for this call and I2C_SLAVE takes the address by value.
+    let result = unsafe { libc::ioctl(file.as_raw_fd(), I2C_SLAVE as _, address as libc::c_ulong) };
+    if result < 0 {
+        return Err(MfiI2cError::Other(format!(
+            "MFi I2C_SLAVE bus={bus} address=0x{address:02x} reg=n/a attempts=1: {:?}; backtrace={}",
+            io::Error::last_os_error(),
+            Backtrace::force_capture()
         )));
     }
-
     Ok(())
 }
 
-fn write_transaction(file: &File, dev_addr: u8, data: &[u8]) -> io::Result<()> {
-    let mut message = I2cMessage {
-        addr: u16::from(dev_addr),
-        flags: 0,
-        len: checked_i2c_len(data.len())?,
-        buf: data.as_ptr().cast_mut(),
-    };
-    transfer(file.as_raw_fd(), std::slice::from_mut(&mut message))
-}
-
-fn read_transaction(file: &File, dev_addr: u8, read: &mut [u8]) -> io::Result<()> {
-    let mut message = I2cMessage {
-        addr: u16::from(dev_addr),
-        flags: I2C_M_RD,
-        len: checked_i2c_len(read.len())?,
-        buf: read.as_mut_ptr(),
-    };
-    transfer(file.as_raw_fd(), std::slice::from_mut(&mut message))
-}
-
-fn read_i2c(i2c: &mut File, dev_addr: u8, addr: u8, n: usize) -> MfiResult<Vec<u8>> {
-    let deadline = Instant::now() + DEADLINE;
-    let mut buf = vec![0u8; n];
-    let mut tries = 0;
-
-    debug!("read_i2c 0x{addr:02X} n={n}");
-
-    /* Select the register once. If the following read NACKs because the
-     * coprocessor is not ready yet, retry only the read. */
-    loop {
-        tries += 1;
-        match write_transaction(i2c, dev_addr, &[addr]) {
-            Ok(_) => break,
-            Err(e) => {
-                if Instant::now() >= deadline {
-                    debug!("read_i2c 0x{addr:02X} failed with deadline after {tries} tries");
-                    return Err(MfiI2cError::ReadTimeout {
-                        reg: addr,
-                        n,
-                        tries,
-                        status: e,
-                    });
-                }
-                sleep(Duration::from_micros(RETRY_DELAY_US));
-            }
-        }
-    }
-
-    tries = 0;
-    loop {
-        tries += 1;
-        match read_transaction(i2c, dev_addr, &mut buf) {
-            Ok(_) => {
-                debug!("read_i2c 0x{addr:02X} OK after {tries} read tries");
-                return Ok(buf);
-            }
-            Err(e) => {
-                if Instant::now() >= deadline {
-                    debug!("read_i2c 0x{addr:02X} failed with deadline after {tries} read tries");
-                    return Err(MfiI2cError::ReadTimeout {
-                        reg: addr,
-                        n,
-                        tries,
-                        status: e,
-                    });
-                }
-                sleep(Duration::from_micros(RETRY_DELAY_US));
-            }
-        }
-    }
-}
-
-fn write_i2c(i2c: &mut File, dev_addr: u8, addr: u8, data: &[u8]) -> MfiResult<()> {
-    let mut tmp = Vec::with_capacity(1 + data.len());
-    tmp.push(addr);
-    tmp.extend_from_slice(data);
-
-    let deadline = Instant::now() + DEADLINE;
-    let mut tries = 0;
-    loop {
-        tries += 1;
-        match write_transaction(i2c, dev_addr, &tmp) {
-            Ok(_) => {
-                debug!("write_i2c 0x{addr:02X} OK after {tries} tries");
-                return Ok(());
-            }
-            Err(e) => {
-                if Instant::now() >= deadline {
-                    debug!("write_i2c 0x{addr:02X} failed with deadline after {tries} tries");
-                    return Err(MfiI2cError::WriteTimeout {
-                        reg: addr,
-                        n: data.len(),
-                        tries,
-                        status: e,
-                    });
-                }
-                sleep(Duration::from_micros(RETRY_DELAY_US));
-            }
-        }
-    }
-}
-
 pub struct MfiDeviceI2C {
-    device: Mutex<File>,
-    // bus_offset: u32,
-    dev_addr: u8,
-
-    certificate: Mutex<Vec<u8>>,
+    hardware: Mutex<Hardware>,
+    protocol_major: u8,
+    certificate: Vec<u8>,
 }
 
 impl MfiDeviceI2C {
-    pub fn new(bus_offset: u32, dev_addr: u8) -> MfiResult<Self> {
-        let i2c_device = OpenOptions::new()
+    pub fn new(bus: u32, address: u8) -> MfiResult<Self> {
+        if address > 0x7f {
+            return Err(format!("MFi address must be 7 bit; bus={bus} address=0x{address:02x}").into());
+        }
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .open(format!("/dev/i2c-{bus_offset}"))?;
-        let s = Self {
-            device: Mutex::new(i2c_device),
-            // bus_offset,
-            dev_addr,
-            certificate: Mutex::new(Vec::new()),
-        };
-
-        // s.certificate = s.i2c_read_certificate()?;
-        Ok(s)
+            .open(format!("/dev/i2c-{bus}"))
+            .map_err(|error| {
+                format!(
+                    "open MFi bus={bus} address=0x{address:02x} reg=n/a attempts=1: {error:?}; backtrace={}",
+                    Backtrace::force_capture()
+                )
+            })?;
+        set_slave(&file, bus, address)?;
+        let cached = Self::from_hardware(Hardware {
+            file: Box::new(file),
+            bus,
+            address,
+        })?;
+        log::info!(
+            "MFi hardware cached bus={bus} address=0x{address:02x} protocol_major={} certificate_bytes={}",
+            cached.protocol_major,
+            cached.certificate.len()
+        );
+        Ok(cached)
     }
 
-    pub fn i2c_read_certificate(&self) -> MfiResult<Vec<u8>> {
-        let mut device = self.device.lock().unwrap();
-
-        let mut cached_cert = self.certificate.lock().unwrap();
-        if !cached_cert.is_empty() {
-            return Ok(cached_cert.clone());
-        }
-
-        let mut retries = 0;
-        let mut size;
-
-        loop {
-            let len_bytes = read_i2c(&mut device, self.dev_addr, 0x30, 2)?;
-            size = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
-            retries += 1;
-
-            if !(64..=1024).contains(&size) && retries < 100 {
-                debug!("Certificate size is garbage {}, retry", size);
-                sleep(Duration::from_millis(5));
-                continue;
-            }
-
-            break;
-        }
-
-        debug!("Certificate size is {}", size);
-
-        if !(64..=1024).contains(&size) {
-            return Err(MfiI2cError::UnexpectedSize(size));
-        }
-
-        let cert = read_i2c(&mut device, self.dev_addr, 0x31, size)?;
-        *cached_cert = cert.clone();
-        Ok(cert)
-    }
-
-    pub fn i2c_generate_challenge_response(&self, challenge: &[u8]) -> MfiResult<Vec<u8>> {
-        let mut device = self.device.lock().unwrap();
-        debug!("Challenge buf size: {}", challenge.len());
-
-        // let mut buf = Vec::with_capacity(2 + challenge.len());
-        // buf.extend_from_slice(&u16::to_be_bytes(challenge.len() as u16));
-        // buf.extend_from_slice(challenge);
-
-        // write_i2c(&mut device, self.dev_addr, 0x20, &buf)?;
-        write_i2c(&mut device, self.dev_addr, 0x20, &u16::to_be_bytes(challenge.len() as u16))?;
-        write_i2c(&mut device, self.dev_addr, 0x21, challenge)?;
-
-        // write_i2c(&mut device, self.dev_addr, 0x11, &u16::to_be_bytes(0x80))?;
-        write_i2c(&mut device, self.dev_addr, 0x10, &[0x01])?;
-
-        sleep(Duration::from_millis(10));
-
-        let status = read_i2c(&mut device, self.dev_addr, 0x10, 1)?;
-        debug!("status {}", status[0]);
-        if (status[0] & 0x80) != 0 {
-            let err_code = read_i2c(&mut device, self.dev_addr, 0x05, 1)?[0];
-            return Err(MfiI2cError::SigningError {
-                status: status[0],
-                code: err_code,
-            });
-        }
-
-        let len_bytes = read_i2c(&mut device, self.dev_addr, 0x11, 2)?;
-        let size = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
-        debug!("Challenge response size is {}", size);
-
-        if size == 0 || size > 0x80 {
-            return Err(MfiI2cError::UnexpectedSize(size));
-        }
-
-        read_i2c(&mut device, self.dev_addr, 0x12, size)
+    fn from_hardware(mut hardware: Hardware) -> MfiResult<Self> {
+        let protocol_major = hardware.read_reg(REG_PROTOCOL_MAJOR, 1)?[0];
+        let certificate = hardware.certificate()?;
+        Ok(Self {
+            hardware: Mutex::new(hardware),
+            protocol_major,
+            certificate,
+        })
     }
 }
 
 impl MfiDevice for MfiDeviceI2C {
+    fn protocol_major(&self) -> MfiResult<u8> {
+        Ok(self.protocol_major)
+    }
+
     fn read_certificate(&self) -> MfiResult<Vec<u8>> {
-        self.i2c_read_certificate()
+        Ok(self.certificate.clone())
     }
 
     fn generate_challenge_response(&self, challenge: &[u8]) -> MfiResult<Vec<u8>> {
-        self.i2c_generate_challenge_response(challenge)
+        self.hardware
+            .lock()
+            .expect("MFi hardware mutex poisoned")
+            .sign(challenge)
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/i2c.rs"]
+mod tests;

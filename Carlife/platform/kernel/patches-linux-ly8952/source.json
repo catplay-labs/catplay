@@ -1,0 +1,9 @@
+{
+  "repository": "catplay-labs/catplay-firmware",
+  "revision": "bd33f3286a7bac6b2569d331441332ccf3201f54",
+  "path": "meta-carlinkit-mini/recipes-letux/linux-letux/files/0014-bluetooth-add-basic-HCI-driver-for-AIC8800.patch",
+  "sha256": "1d53fb8e6c5e38a214c4a564c22fe106e987091ee65e43d76ba8f21571a1f32f",
+  "copied_without_changes": true,
+  "license": "GPL-2.0-or-later (hci_aic.c SPDX)",
+  "runtime_limitation": "SDIO BSP must finish WiFi+BT firmware loading before UART HCI; no ready or shared-power dependency implemented"
+}

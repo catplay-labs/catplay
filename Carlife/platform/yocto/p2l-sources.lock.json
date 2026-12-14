@@ -1,0 +1,62 @@
+{
+  "firmware": {
+    "name": "catplay-firmware",
+    "repository": "catplay-labs/catplay-firmware",
+    "revision": "bd33f3286a7bac6b2569d331441332ccf3201f54",
+    "sha256": "d46e3aa710778bfbbd29cfe531f8964f753f8142b67a5775236e33fda4903947"
+  },
+  "layers": [
+    {
+      "name": "bitbake",
+      "repository": "openembedded/bitbake",
+      "revision": "acfe02fa38b5da9e6a36c6cedcf91d4fcbefbfbd",
+      "sha256": "29ce4ee5f72442e9a6880ce79bcef97d2cf36c90f627bcf7eb734e520dd135cb"
+    },
+    {
+      "name": "openembedded-core",
+      "repository": "openembedded/openembedded-core",
+      "revision": "5d1aa5c806c061a2994f4decb59016610f093213",
+      "sha256": "97e4bd8492e4f85f34f04190a0c870cccd1290f2312788cca1d02c6481f6c694"
+    },
+    {
+      "name": "meta-clang",
+      "repository": "kraj/meta-clang",
+      "revision": "ef0d22f21910a0c30c967eeb17d8f209806e2d81",
+      "sha256": "12001e8682abcfea3174854ec163559ea80b50a86d34f0dd1db12ae9a9575dc9"
+    },
+    {
+      "name": "meta-openembedded",
+      "repository": "openembedded/meta-openembedded",
+      "revision": "14282a02be9c74a1276a7cda7d6c89e054699a11",
+      "sha256": "a7d24f8d738dddcb33db647b3225f6adb23a6846c08ed1380b25d831475155ec"
+    },
+    {
+      "name": "meta-freescale",
+      "repository": "Freescale/meta-freescale",
+      "revision": "2245584775b04e393c6d36daa19037d17e295352",
+      "sha256": "6e1920959e19755393c0010435e3eb5404216acbe2a67377288a4ae191189849"
+    }
+  ],
+  "catplay": {
+    "name": "catplay",
+    "repository": "catplay-labs/catplay",
+    "revision": "dbb3ebbcde8a0383b7ac1b9bf422d9c7b5a54129",
+    "sha256": "2dada0447ef863d8001f9b111264603910d96d13b0b6cc45e588bb2c1d44e9bd"
+  },
+  "external": [
+    {
+      "name": "linux",
+      "url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.7.tar.xz",
+      "path": "build/src/linux-7.2.7.tar.xz",
+      "sha256": "4ac34c47db2540ffb2713943f8d891ff1702e0ba6934525a493b7d1cad43145a"
+    },
+    {
+      "name": "rtl8733bs",
+      "github_repository": "smp79/rtl8733BS_WiFi_linux_v5.15.17-113",
+      "branch": "ce",
+      "revision": "6b522b308fb7482cb43be290d639cfdf2bfd1838",
+      "path": "build/src/rtl8733bs-6b522b308fb7482cb43be290d639cfdf2bfd1838.tar.gz",
+      "sha256": "af2d4a5d349b3890cdcad259bde6c791841c33708b4391ff19be7483454ff655"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+Subject: [PATCH] SDIO: keep LY8952 D80 controller UART at factory 500000 baud
+
+The BSP overwrites the BT patch-table baud from aicbt_info. Its generic 1.5M
+default would disagree with the validated LY8952 UART2 and native serdev DT.
+Add the literal-baud enum value used by this firmware protocol and select it
+only for the D80 record; other chips retain their upstream defaults.
+
+SPDX-License-Identifier: GPL-2.0
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.h
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.h
+@@ -463,6 +463,7 @@
+ */
+ enum aicbt_uart_baud_type {
+ 	AICBT_UART_BAUD_115200     = 115200,
++	AICBT_UART_BAUD_500K       = 500000,
+ 	AICBT_UART_BAUD_921600     = 921600,
+ 	AICBT_UART_BAUD_1_5M       = 1500000,
+ 	AICBT_UART_BAUD_3_25M      = 3250000,
+--- a/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
++++ b/src/SDIO/driver_fw/driver/aic8800/aic8800_bsp/aic_bsp_driver.c
+@@ -1596,7 +1596,7 @@
+     {
+         .btmode        = AICBT_BTMODE_DEFAULT_8800d80,
+         .btport        = AICBT_BTPORT_DEFAULT,
+-        .uart_baud     = AICBT_UART_BAUD_DEFAULT,
++        .uart_baud     = AICBT_UART_BAUD_500K,
+         .uart_flowctrl = AICBT_UART_FC_DEFAULT,
+         .lpm_enable    = AICBT_LPM_ENABLE_DEFAULT,
+         .txpwr_lvl     = AICBT_TXPWR_LVL_DEFAULT_8800d80,

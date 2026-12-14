@@ -1,0 +1,13 @@
+# USB supervision never waits for radio or network initialization.
+::respawn:/usr/sbin/p2l-log-run adb /usr/sbin/p2l-adb
+::respawn:/usr/sbin/p2l-log-run usb-console /usr/sbin/p2l-usb-console
+::once:/usr/sbin/p2l-log-run radio /usr/libexec/p2l/radio-start
+::respawn:/usr/sbin/p2l-log-run dbus /usr/sbin/p2l-service dbus
+::respawn:/usr/sbin/p2l-log-run bluetooth /usr/sbin/p2l-service bluetooth
+::respawn:/usr/sbin/p2l-log-run wifi /usr/sbin/p2l-service wifi
+::respawn:/usr/sbin/p2l-log-run ssh /usr/sbin/p2l-service ssh
+::respawn:/usr/sbin/p2l-app --supervise
+::respawn:/usr/sbin/p2l-log-run web /usr/sbin/p2l-service web
+ttyS0::respawn:/bin/sh -il
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

@@ -16,6 +16,7 @@ use catplay_csm::{
 pub struct CarPlayServerSession {
     mfi: Option<MfiDeficeRef>,
     identity: CarPlaySessionIdentity,
+    supports_file_transfer: bool,
     start: Instant,
 
     id: IdentificationInformation,
@@ -154,22 +155,35 @@ impl fmt::Display for NowPlayingSummary {
 }
 
 impl CarPlayServerSession {
+    /// Select FILE support before constructing the iAP2 client and negotiating LSP.
+    /// Ordinary CarPlay sessions retain FILE support unless explicitly disabled.
+    pub fn with_file_transfer(mut self, enabled: bool) -> Self {
+        self.supports_file_transfer = enabled;
+        self
+    }
+
     fn publish(&mut self, event: CarPlayServerSessionEventTx) {
-        let _ = self.events_tx.unbounded_send(event);
+        if let Err(error) = self.events_tx.unbounded_send(event) {
+            warn!("deliver wireless iAP2 session event: {error:?}");
+        }
     }
 
     pub fn on_event(&mut self, ev: CarPlayServerSessionEventRx, _handle: CsmClientHandleRef) {
         match ev {
             CarPlayServerSessionEventRx::FeedGpsGprmc(packet) => {
                 if self.gps_sub {
-                    _handle.send(&packet);
+                    if let Err(error) = _handle.send(&packet) {
+                        warn!("send subscribed GPS packet over wireless iAP2: {error:?}");
+                    }
                 } else {
                     warn!("Ignoring GPRMC because GPS sub is inactive");
                 }
             }
             CarPlayServerSessionEventRx::FeedGpsNmea(packet) => {
                 if self.gps_sub {
-                    _handle.send(&packet);
+                    if let Err(error) = _handle.send(&packet) {
+                        warn!("send subscribed GPS packet over wireless iAP2: {error:?}");
+                    }
                 } else {
                     warn!("Ignoring NMEA because GPS sub is inactive");
                 }
@@ -225,6 +239,7 @@ impl CarPlayServerSession {
         (
             Self {
                 mfi,
+                supports_file_transfer: true,
                 start: Instant::now(),
                 id: Self::id(&identity),
                 wifi: Self::wifi(&identity),
@@ -411,6 +426,10 @@ impl CarPlayServerSession {
 
 #[async_trait]
 impl CsmSession for CarPlayServerSession {
+    fn supports_file_transfer(&self) -> bool {
+        self.supports_file_transfer
+    }
+
     async fn start(&mut self, _handle: CsmClientHandleRef) -> CsmSessionResult<()> {
         Ok(())
     }

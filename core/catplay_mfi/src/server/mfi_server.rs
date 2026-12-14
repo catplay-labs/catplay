@@ -40,6 +40,7 @@ fn handle_mfi_server_client(mut stream: TcpStream, mfi_device: Arc<dyn MfiDevice
                 debug!("Generating challenge-response: done in {}ms", start.elapsed().as_millis());
                 buf
             }
+            0x03 => mfi_device.protocol_major().map(|major| vec![major]),
             _ => Err("Unknown command".into()),
         };
 
@@ -121,3 +122,7 @@ impl MfiDeviceServer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/remote.rs"]
+mod remote_tests;

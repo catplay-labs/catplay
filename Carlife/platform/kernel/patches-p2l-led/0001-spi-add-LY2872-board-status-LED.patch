@@ -1,0 +1,30 @@
+From: P2L maintainers
+Subject: [PATCH] spi: add built-in LY2872 board status LED driver
+
+The implementation and portable wire encoder are maintained in
+Carlife/platform/kernel/ly2872-led and copied alongside this build hook.
+
+--- a/drivers/spi/Makefile
++++ b/drivers/spi/Makefile
+@@ -2,6 +2,7 @@
+ #
+ # Makefile for kernel SPI drivers.
+ #
++obj-$(CONFIG_SPI_LY2872_LED) += ly2872-led.o
+ 
+ ccflags-$(CONFIG_SPI_DEBUG) := -DDEBUG
+ 
+--- a/drivers/spi/Kconfig
++++ b/drivers/spi/Kconfig
+@@ -1,3 +1,11 @@
+ # SPDX-License-Identifier: GPL-2.0-only
++config SPI_LY2872_LED
++	bool "LY2872 onboard status LEDs"
++	depends on SPI_MASTER && OF && ARCH_SUNXI
++	help
++	  Built-in driver for the five SPI3 status LEDs on the LY2872 board.
++	  Provides a userspace projection lease and a synchronous reboot indicator.
++	  The device tree and machine compatibility restrict it to LY2872.
++
+ #
+ # SPI driver configuration

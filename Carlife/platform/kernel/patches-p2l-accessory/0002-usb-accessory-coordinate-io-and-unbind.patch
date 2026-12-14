@@ -1,0 +1,199 @@
+From: P2L Linux system integration
+Subject: [PATCH] usb: accessory: serialize endpoint I/O with unbind
+
+Wake blocked operations before unbind and wait for active read/write calls
+before freeing their requests. Update the HID input API for Linux 7.2 and
+provide private prototypes for the ConfigFS hooks.
+
+--- a/drivers/usb/gadget/function/f_accessory.c
++++ b/drivers/usb/gadget/function/f_accessory.c
+@@ -29,6 +29,7 @@
+ #include <linux/kthread.h>
+ #include <linux/freezer.h>
+ #include <linux/kref.h>
++#include <linux/rwsem.h>
+ #include <linux/kernel.h>
+ 
+ #include <linux/types.h>
+@@ -44,6 +45,7 @@
+ 
+ #include <linux/configfs.h>
+ #include <linux/usb/composite.h>
++#include "f_accessory.h"
+ 
+ #define MAX_INST_NAME_LEN        40
+ #define BULK_BUFFER_SIZE    16384
+@@ -76,6 +78,7 @@
+ 	struct usb_function function;
+ 	struct usb_composite_dev *cdev;
+ 	spinlock_t lock;
++	struct rw_semaphore io_sem;
+ 	struct acc_dev_ref *ref;
+ 
+ 	struct usb_ep *ep_in;
+@@ -501,7 +504,9 @@
+ 		return;
+ 	}
+ 
+-	hid_report_raw_event(hid->hid, HID_INPUT_REPORT, req->buf, length, 1);
++	if (hid_report_raw_event(hid->hid, HID_INPUT_REPORT, req->buf,
++				 USB_COMP_EP0_BUFSIZ, length, 1) < 0)
++		pr_err("USB accessory HID input report was rejected\n");
+ }
+ 
+ static int acc_hid_parse(struct hid_device *hid)
+@@ -687,7 +692,7 @@
+ 	return -1;
+ }
+ 
+-static ssize_t acc_read(struct file *fp, char __user *buf,
++static ssize_t acc_read_io(struct file *fp, char __user *buf,
+ 	size_t count, loff_t *pos)
+ {
+ 	struct acc_dev *dev = fp->private_data;
+@@ -709,9 +714,15 @@
+ 
+ 	/* we will block until we're online */
+ 	pr_debug("acc_read: waiting for online\n");
+-	ret = wait_event_interruptible(dev->read_wq, dev->online);
++	ret = wait_event_interruptible(dev->read_wq,
++		READ_ONCE(dev->online) || READ_ONCE(dev->disconnected));
+ 	if (ret < 0) {
+ 		r = ret;
++		goto done;
++	}
++
++	if (READ_ONCE(dev->disconnected)) {
++		r = -ENODEV;
+ 		goto done;
+ 	}
+ 
+@@ -750,7 +761,12 @@
+ 	}
+ 
+ 	/* wait for a request to complete */
+-	ret = wait_event_interruptible(dev->read_wq, dev->rx_done);
++	ret = wait_event_interruptible(dev->read_wq,
++		READ_ONCE(dev->rx_done) || READ_ONCE(dev->disconnected));
++	if (READ_ONCE(dev->disconnected)) {
++		r = -ENODEV;
++		goto done;
++	}
+ 	if (ret < 0) {
+ 		r = ret;
+ 		ret = usb_ep_dequeue(dev->ep_out, req);
+@@ -782,7 +798,7 @@
+ 	return r;
+ }
+ 
+-static ssize_t acc_write(struct file *fp, const char __user *buf,
++static ssize_t acc_write_io(struct file *fp, const char __user *buf,
+ 	size_t count, loff_t *pos)
+ {
+ 	struct acc_dev *dev = fp->private_data;
+@@ -850,6 +866,34 @@
+ 
+ 	pr_debug("acc_write returning %zd\n", r);
+ 	return r;
++}
++
++/* Readers and writers can sleep. Unbind first wakes them, then takes the
++ * exclusive side before freeing endpoint requests and buffers. */
++static ssize_t acc_read(struct file *fp, char __user *buf,
++                       size_t count, loff_t *pos)
++{
++    struct acc_dev *dev = fp->private_data;
++    ssize_t result;
++
++    if (down_read_interruptible(&dev->io_sem))
++        return -ERESTARTSYS;
++    result = acc_read_io(fp, buf, count, pos);
++    up_read(&dev->io_sem);
++    return result;
++}
++
++static ssize_t acc_write(struct file *fp, const char __user *buf,
++                        size_t count, loff_t *pos)
++{
++    struct acc_dev *dev = fp->private_data;
++    ssize_t result;
++
++    if (down_read_interruptible(&dev->io_sem))
++        return -ERESTARTSYS;
++    result = acc_write_io(fp, buf, count, pos);
++    up_read(&dev->io_sem);
++    return result;
+ }
+ 
+ static long acc_ioctl(struct file *fp, unsigned code, unsigned long value)
+@@ -973,7 +1017,7 @@
+ 	 */
+ }
+ 
+-int acc_ctrlrequest(struct usb_composite_dev *cdev,
++static int acc_ctrlrequest(struct usb_composite_dev *cdev,
+ 				const struct usb_ctrlrequest *ctrl)
+ {
+ 	struct acc_dev	*dev = get_acc_dev();
+@@ -1084,7 +1128,6 @@
+ 	put_acc_dev(dev);
+ 	return value;
+ }
+-EXPORT_SYMBOL_GPL(acc_ctrlrequest);
+ 
+ int acc_ctrlrequest_composite(struct usb_composite_dev *cdev,
+                               const struct usb_ctrlrequest *ctrl)
+@@ -1210,9 +1253,11 @@
+ 	struct usb_request *req;
+ 	int i;
+ 
+-	dev->online = 0;		/* clear online flag */
+-	wake_up(&dev->read_wq);		/* unblock reads on closure */
+-	wake_up(&dev->write_wq);	/* likewise for writes */
++	WRITE_ONCE(dev->online, 0);
++	WRITE_ONCE(dev->disconnected, 1);
++	wake_up(&dev->read_wq);
++	wake_up(&dev->write_wq);
++	down_write(&dev->io_sem);
+ 
+ 	while ((req = req_get(dev, &dev->tx_idle)))
+ 		acc_request_free(req, dev->ep_in);
+@@ -1222,6 +1267,7 @@
+ 	}
+ 
+ 	acc_hid_unbind(dev);
++	up_write(&dev->io_sem);
+ }
+ 
+ static void acc_getprotocol_work(struct work_struct *data)
+@@ -1404,6 +1450,7 @@
+ 		return -ENOMEM;
+ 
+ 	spin_lock_init(&dev->lock);
++	init_rwsem(&dev->io_sem);
+ 	init_waitqueue_head(&dev->read_wq);
+ 	init_waitqueue_head(&dev->write_wq);
+ 	atomic_set(&dev->open_excl, 0);
+@@ -1543,7 +1590,7 @@
+ 	put_acc_dev(dev);
+ }
+ 
+-int acc_ctrlrequest_configfs(struct usb_function *f,
++static int acc_ctrlrequest_configfs(struct usb_function *f,
+ 			const struct usb_ctrlrequest *ctrl) {
+ 	if (f->config != NULL && f->config->cdev != NULL)
+ 		return acc_ctrlrequest(f->config->cdev, ctrl);
+--- /dev/null
++++ b/drivers/usb/gadget/function/f_accessory.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef P2L_F_ACCESSORY_INTERNAL_H
++#define P2L_F_ACCESSORY_INTERNAL_H
++
++struct usb_composite_dev;
++struct usb_ctrlrequest;
++int acc_ctrlrequest_composite(struct usb_composite_dev *cdev,
++                             const struct usb_ctrlrequest *ctrl);
++void acc_disconnect(void);
++
++#endif

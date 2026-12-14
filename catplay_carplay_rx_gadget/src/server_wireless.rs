@@ -55,6 +55,8 @@ pub struct CarPlayWirelessGadget<T: AirPlayReceiverSink> {
     bt_last_connect_cache_loaded: bool,
 
     burst_wakeups: bool,
+    bluetooth_file_transfer: bool,
+    stopped_for_pairing_reset: bool,
 }
 
 impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
@@ -98,6 +100,8 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
                 bt_last_connect_cache_file: bt_last_connect_cache_file.map(|p| p.into()),
                 bt_last_connect_cache_loaded: false,
                 burst_wakeups: false,
+                bluetooth_file_transfer: true,
+                stopped_for_pairing_reset: false,
             },
             Ok(LocalState::Initial),
         )
@@ -158,6 +162,43 @@ impl From<LocalState> for LocalStatus {
 
 impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
     const RESTART_DELAY: Duration = Duration::from_millis(1000);
+
+    /// Configure new Bluetooth iAP2 sessions before starting ingress.
+    pub fn set_bluetooth_file_transfer(&mut self, enabled: bool) {
+        self.bluetooth_file_transfer = enabled;
+    }
+
+    fn bluetooth_session_factory(&self, mac: MacAddr6) -> impl Fn() -> CarPlayServerSession + Send + Sync + 'static + use<T> {
+        let mfi = self.mfi.clone();
+        let files = self.bluetooth_file_transfer;
+        let identity = CarPlaySessionIdentity {
+            display_name: self.name.clone(),
+            ncm_iface: None,
+            bt_mac: Some(mac),
+            wifi_ssid: Some(self.ssid.clone()),
+            wifi_passphrase: self.pass.clone(),
+            wifi_is_wpa: self.wpa,
+            wifi_channel: self.channel,
+            is_usb_transport: false,
+            has_gps: true,
+            wants_now_playing: false,
+            ..CarPlaySessionIdentity::default()
+        };
+        move || {
+            CarPlayServerSession::new(mfi.clone(), identity.clone())
+                .0
+                .with_file_transfer(files)
+        }
+    }
+
+    /// Quiesce all ingress and cache writers before deleting pairing files.
+    /// This instance remains stopped even if its owner continues reconciling it.
+    pub async fn stop_for_pairing_reset(&mut self) {
+        self.stopped_for_pairing_reset = true;
+        self.shutdown().await;
+        self.last_bt_peer = None;
+        self.bt_last_connect_cache_loaded = true;
+    }
 
     pub fn get_bt_last_connect(&mut self) -> Option<MacAddr6> {
         if let Some(bt) = self.bluetooth.as_mut() {
@@ -280,6 +321,10 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
     }
 
     async fn render(&mut self, prev: LocalStatus, update: Instant) -> LocalStatus {
+        if self.stopped_for_pairing_reset {
+            return LocalState::Passive.into();
+        }
+
         let Ok(_status) = prev.as_ref() else {
             let err = prev.err().unwrap();
 
@@ -329,22 +374,7 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 LocalState::StartingBluetooth { hci: hci.clone(), mac }.into()
             }
             LocalState::StartingBluetooth { hci, mac } => {
-                let mfi = self.mfi.clone();
-                let identity = CarPlaySessionIdentity {
-                    display_name: self.name.clone(),
-                    ncm_iface: None,
-                    bt_mac: Some(*mac),
-                    wifi_ssid: Some(self.ssid.clone()),
-                    wifi_passphrase: self.pass.clone(),
-                    wifi_is_wpa: self.wpa,
-                    wifi_channel: self.channel,
-                    is_usb_transport: false,
-                    has_gps: true,
-                    wants_now_playing: false,
-                    ..CarPlaySessionIdentity::default()
-                };
-
-                let cb = move || CarPlayServerSession::new(mfi.clone(), identity.clone()).0;
+                let cb = self.bluetooth_session_factory(*mac);
                 let mut mgr = BluetoothManager::new(false, true, true, hci, cb);
                 mgr.start()
                     .await
@@ -565,3 +595,7 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/wireless_policy.rs"]
+mod tests;

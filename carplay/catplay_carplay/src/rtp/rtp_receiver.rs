@@ -142,7 +142,12 @@ impl RtpReceiver {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub fn new(bind_ip: SocketAddr, peer_ip: SocketAddr, encryption: AirPlayStreamEncryption, d: &StreamDescriptionAudio, codec: AudioDecoderDispatch, sink: AudioPlayerBox<i16>, codec_record: Option<AudioEncoderDispatch>, sink_record: Option<AudioRecorderBox<i16>>) -> RtspResult<Self> {
+        Self::new_with_startup(bind_ip, peer_ip, encryption, d, codec, sink, codec_record, sink_record, Duration::from_millis(d.audio_latency_ms))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_startup(
         bind_ip: SocketAddr,
         peer_ip: SocketAddr,
         mut encryption: AirPlayStreamEncryption,
@@ -154,10 +159,11 @@ impl RtpReceiver {
         // Recorder (optional)
         codec_record: Option<AudioEncoderDispatch>,
         sink_record: Option<AudioRecorderBox<i16>>,
+        startup: Duration,
     ) -> RtspResult<Self> {
         encryption = Self::effective_audio_encryption(encryption, d.stream_type, true);
 
-        let latency = Duration::from_millis(d.audio_latency_ms);
+        let latency = startup;
         let stream_connection_id = d.stream_connection_id;
         let session = RtpSession::new(encryption, stream_connection_id, latency, codec, sink, true)?;
         let session_tx = match (encryption, codec_record, sink_record) {

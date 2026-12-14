@@ -1,7 +1,7 @@
 use std::{
     ffi::{CStr, CString},
     io, mem,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6, UdpSocket},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket},
     os::fd::{FromRawFd, OwnedFd},
     ptr,
 };
@@ -15,6 +15,7 @@ pub const MDNS_MCAST_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 pub const MDNS_MCAST_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x00fb);
 
 pub struct MdnsAnnouncer {
+    iface: String,
     ifindex: u32,
     iface_v4_addrs: Vec<Ipv4Addr>,
     pub ll_addr: Option<Ipv6Addr>,
@@ -249,8 +250,19 @@ impl MdnsAnnouncer {
     }
 
     pub fn snapshot_iface_addrs(iface: &str) -> io::Result<(Vec<Ipv4Addr>, Option<Ipv6Addr>)> {
-        let v4 = Self::get_ipv4_addrs(iface)?;
-        let v6 = Self::get_ipv6_link_local_addr(iface).ok();
+        let v4 = Self::get_ipv4_addrs(iface).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("mDNS IPv4 address lookup failed on interface {iface}: {err}"),
+            )
+        })?;
+        let v6 = match Self::get_ipv6_link_local_addr(iface) {
+            Ok(addr) => Some(addr),
+            Err(err) => {
+                log::warn!("mDNS IPv6 address lookup failed on interface {iface}: {err:?}");
+                None
+            }
+        };
         Ok((v4, v6))
     }
 
@@ -288,18 +300,45 @@ impl MdnsAnnouncer {
         sock.join_multicast_v6(&MDNS_MCAST_V6, ifindex)?;
         sock.set_multicast_if_v6(ifindex)?;
         sock.set_multicast_loop_v6(true)?;
+        sock.set_multicast_hops_v6(255)?;
         sock.set_nonblocking(true)?;
         Ok(sock.into())
     }
 
     pub fn new(iface: &str) -> io::Result<Self> {
-        let ifindex = Self::if_nametoindex(iface)?;
-        let iface_v4_addrs = Self::get_ipv4_addrs(iface)?;
-        let ll_addr = Self::get_ipv6_link_local_addr(iface).ok();
-        let sock_v4 = Self::new_v4_socket(iface, &iface_v4_addrs)?;
-        let sock_v6 = Self::new_v6_socket(iface, ifindex).ok();
+        let ifindex = Self::if_nametoindex(iface).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("mDNS interface lookup failed for {iface}: {err}"),
+            )
+        })?;
+        let (iface_v4_addrs, ll_addr) = Self::snapshot_iface_addrs(iface)?;
+        let sock_v4 = Self::new_v4_socket(iface, &iface_v4_addrs).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("mDNS IPv4 socket initialization failed on interface {iface} for {MDNS_MCAST_V4}:{MDNS_PORT}: {err}"),
+            )
+        })?;
+        let sock_v6 = match Self::new_v6_socket(iface, ifindex) {
+            Ok(sock) => Some(sock),
+            Err(err) => {
+                let destination = SocketAddrV6::new(MDNS_MCAST_V6, MDNS_PORT, 0, ifindex);
+                let err = io::Error::new(
+                    err.kind(),
+                    format!(
+                        "mDNS IPv6 socket initialization failed on interface {iface} for {destination}: {err}"
+                    ),
+                );
+                log::warn!("{err:?}");
+                if sock_v4.is_none() {
+                    return Err(err);
+                }
+                None
+            }
+        };
 
         Ok(Self {
+            iface: iface.to_string(),
             ifindex,
             iface_v4_addrs,
             ll_addr,
@@ -324,25 +363,70 @@ impl MdnsAnnouncer {
         self.sock_v6.as_ref().map(UdpSocket::try_clone).transpose()
     }
 
+    /// Succeeds when at least one socket accepts the datagram, with failures logged per family.
+    /// This does not acknowledge peer delivery; backend registration and reannouncement keep
+    /// their existing local-registration semantics and report send failures through these logs.
     pub fn send_mdns(&self, payload: &[u8]) -> io::Result<()> {
+        self.send_mdns_with(|socket, destination| socket.send_to(payload, destination))
+    }
+
+    fn send_mdns_with(
+        &self,
+        mut send_to: impl FnMut(&UdpSocket, SocketAddr) -> io::Result<usize>,
+    ) -> io::Result<()> {
         let mut sent = false;
+        let mut last_error = None;
 
-        if let Some(sock_v4) = &self.sock_v4 {
-            let _ = sock_v4.send_to(payload, SocketAddrV4::new(MDNS_MCAST_V4, MDNS_PORT));
-            sent = true;
-        }
-
-        if let Some(sock_v6) = &self.sock_v6 {
-            let _ = sock_v6.send_to(payload, SocketAddrV6::new(MDNS_MCAST_V6, MDNS_PORT, 0, self.ifindex));
-            sent = true;
+        for (family, socket, destination) in [
+            (
+                "IPv4",
+                self.sock_v4.as_ref(),
+                SocketAddr::V4(SocketAddrV4::new(MDNS_MCAST_V4, MDNS_PORT)),
+            ),
+            (
+                "IPv6",
+                self.sock_v6.as_ref(),
+                SocketAddr::V6(SocketAddrV6::new(MDNS_MCAST_V6, MDNS_PORT, 0, self.ifindex)),
+            ),
+        ] {
+            if let Some(socket) = socket {
+                match send_to(socket, destination) {
+                    Ok(_) => sent = true,
+                    Err(err) => {
+                        let err = io::Error::new(
+                            err.kind(),
+                            format!(
+                                "mDNS {family} send failed on interface {} to {destination}: {err}",
+                                self.iface
+                            ),
+                        );
+                        log::warn!("{err:?}");
+                        last_error = Some(err);
+                    }
+                }
+            }
         }
 
         if sent {
             Ok(())
         } else {
-            Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "no multicast sockets available"))
+            Err(last_error.unwrap_or_else(|| {
+                let err = io::Error::new(
+                    io::ErrorKind::AddrNotAvailable,
+                    format!(
+                        "mDNS send failed on interface {}: no multicast sockets available",
+                        self.iface
+                    ),
+                );
+                log::warn!("{err:?}");
+                err
+            }))
         }
     }
 }
 
 use std::os::fd::AsRawFd;
+
+#[cfg(test)]
+#[path = "../../tests/unit/mdns_announcer.rs"]
+mod tests;

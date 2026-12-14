@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/aosp-mirror/kernel_common",
+  "revision": "498f91c17b0822a09aede17d26a63bf8c6813725",
+  "paths": [
+    "drivers/usb/gadget/function/f_accessory.c",
+    "include/uapi/linux/usb/f_accessory.h"
+  ],
+  "license": "GPL-2.0"
+}

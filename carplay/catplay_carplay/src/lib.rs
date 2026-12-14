@@ -18,3 +18,5 @@ pub mod video;
 pub mod carplay_rx;
 #[cfg(feature = "tx")]
 pub mod carplay_tx;
+
+mod rcs;

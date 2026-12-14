@@ -1,0 +1,73 @@
+/include/ "board-bench.dts"
+
+/ {
+	model = "LY2872 V851S Linux and USB ADB development board";
+	compatible = "p2l,ly2872-v851s", "allwinner,sun8i-v853";
+
+	// Above the maximum initrd and loader scratch, below the loader's TTB.
+	// Keep this in normal RAM so ramoops can use its default ARM mapping.
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		ramoops@43f80000 {
+			compatible = "ramoops";
+			reg = <0x43f80000 0x20000>;
+			record-size = <0x8000>;
+			console-size = <0x10000>;
+			max-reason = <4>; // Include orderly Linux restarts for comparison.
+		};
+	};
+
+	chosen {
+		bootargs = "root=/dev/initrd rootfstype=erofs ro init=/sbin/u5a-init console=ttyS0,115200 earlycon=uart8250,mmio32,0x02500000 loglevel=5 clk_ignore_unused panic=0";
+		stdout-path = "serial0:115200n8";
+	};
+};
+
+&{/soc/serial@2500000} {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&p2l_uart0_pins>;
+};
+
+// The native sunxi restart handler uses this reset watchdog. No userspace
+// watchdog daemon or application liveness monitoring is enabled.
+&{/soc/watchdog@20500a0} {
+	status = "okay";
+};
+
+&{/soc/serial@2500800/bluetooth} {
+	// Stock LY2872 ly_dev controls BT reset on PE7; high releases reset.
+	// Let the native H5 driver reset the controller before UART setup.
+	enable-gpios = <&{/soc/pinctrl@2000000} 4 7 0>;
+};
+
+&{/soc/spi@4028000} {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&p2l_led_spi3_pins>;
+
+	led@0 {
+		compatible = "p2l,ly2872-led";
+		reg = <0>;
+		spi-max-frequency = <3125000>;
+	};
+};
+
+&{/soc/pinctrl@2000000} {
+	p2l_led_spi3_pins: led-spi3-pins {
+		// Stock LY2872 wiring: PH13/14 remain available for I2C3.
+		pins = "PH11", "PH12";
+		function = "spi3";
+		allwinner,pinmux = <6>;
+	};
+
+	p2l_uart0_pins: uart0-pins {
+		pins = "PH9", "PH10";
+		function = "uart0";
+		allwinner,pinmux = <0x05>;
+		bias-pull-up;
+	};
+};

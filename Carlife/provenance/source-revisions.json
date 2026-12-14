@@ -1,0 +1,32 @@
+[
+  {
+    "repository": "catplay-labs/catplay",
+    "commit": "ba5e8fc58922a7aac00273c1e5ec915afa4273e6",
+    "role": "official repository baseline"
+  },
+  {
+    "repository": "lycarplay historical source",
+    "commit": "013c387bc5fd68e6c7384bded378a8f3b06b31a3",
+    "role": "imported protocol/audio/USB/TCP/config/web/adapters; old runtime excluded"
+  },
+  {
+    "repository": "f-io/LIVI",
+    "commit": "35223bff6ac9e6da2372e6eaa512fd3b87be95b0",
+    "role": "MFi hardware and digest semantics"
+  },
+  {
+    "repository": "DiPlay",
+    "commit": "bf1238ee49dde1f23dd0b8ced1f46893107095f8",
+    "role": "RCS type130 and microphone-role semantics"
+  },
+  {
+    "repository": "xcertplay",
+    "commit": "1298fb35e29ee30e7bd849cb0e751b52aa22a13f",
+    "role": "RCS and CSM framing reference"
+  },
+  {
+    "repository": "honda reference",
+    "commit": "667481a851c952226f4815640e45bf95d76db7af",
+    "role": "independent desktop/protocol golden vectors"
+  }
+]

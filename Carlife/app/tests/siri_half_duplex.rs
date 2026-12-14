@@ -1,0 +1,393 @@
+use super::*;
+use crate::{audio::audio_proxy::Player, diagnostics::Diagnostics, proxy_rpc::car_manager::peer::Peer};
+use SpeechMode::{RecognizingSpeech as Listen, Speaking};
+use catplay_carplay::audio::{AudioPlayer, AudioPlayerEvent, AudioStreamBasicDescription, RingBuffer, RingProducer};
+use openlife_md::service as id;
+struct Hu {
+    link: CarManager,
+    peer: Peer,
+}
+impl Hu {
+    async fn configured(config: Config) -> Self {
+        let link = CarManager::new(config);
+        let peer = Peer::connect(&link).await;
+        link.record_phone(1);
+        Self { link, peer }
+    }
+    fn drive(&mut self) {
+        self.link.drive_audio().unwrap();
+    }
+    fn mode(&self, mode: SpeechMode) {
+        self.link.speech_mode(
+            1,
+            SpeechState {
+                entity: EntityEnum::Controller,
+                mode,
+            },
+        );
+    }
+    fn player(&self, id: u64, role: Role, rate: u32) -> (Player, RingProducer<i16>) {
+        let format = AudioStreamBasicDescription::fill_pcm(rate, 16, 16, 1, false);
+        let mut player = Player::new(self.link.clone(), 1, id, role, format, Monitor::new(Diagnostics::new()));
+        if matches!(role, Role::Speech) {
+            player.enable_duplex_speech(1);
+        }
+        let (producer, consumer) = RingBuffer::spsc(16384);
+        player.init(consumer, format).unwrap();
+        (player, producer)
+    }
+    async fn listen(&mut self, id: u64) {
+        self.link.open_speech(1, id, PcmFormat::MICROPHONE);
+        self.mode(Listen);
+        self.link.speech_microphone(id, Some(&mut [0; 160]));
+        self.drive();
+        self.peer.expect(id::MIC_RECOG_START).await;
+        assert!(self.link.recording());
+    }
+    async fn reply(&mut self) {
+        self.mode(Speaking);
+        self.link.push_speech(5, &[111; 320]);
+        self.drive();
+        self.peer.expect(id::MIC_RECORD_END).await;
+        self.peer.expect(id::VR_INIT).await;
+        let data = self.peer.expect(id::VR_DATA).await;
+        assert_eq!(data.body, 111i16.to_le_bytes().repeat(320));
+        assert!(!self.link.recording());
+    }
+}
+#[tokio::test]
+async fn honda_listen_reply_followup_and_cancel() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.listen(5).await;
+    h.reply().await;
+    h.mode(Listen);
+    h.drive();
+    h.peer.expect(id::VR_STOP).await;
+    h.peer.expect(id::MIC_RECOG_START).await;
+    h.mode(SpeechMode::None);
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+    assert!(h.link.owns_voice(0));
+}
+#[tokio::test]
+async fn reply_without_recorder_ends_implicit_capture_and_pads_short_tail() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+    h.mode(Listen);
+    h.mode(Speaking);
+    h.link.push_speech(5, &[13; 19]);
+    h.link.stop_speech(5, true);
+    h.drive();
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+    h.peer.expect(id::VR_INIT).await;
+    let data = h.peer.expect(id::VR_DATA).await;
+    assert_eq!(data.body.len(), 640);
+    assert!(data.body[38..].iter().all(|&v| v == 0));
+    h.peer.expect(id::VR_STOP).await;
+}
+#[tokio::test]
+async fn ch4_reply_keeps_prefix_and_drops_opening_prompt() {
+    let mut h = Hu::configured(Config {
+        siri_reply_channel: SiriReplyChannel::Ch4,
+        ..Default::default()
+    })
+    .await;
+    let (mut p, mut pcm) = h.player(5, Role::Speech, 24000);
+    h.mode(Speaking);
+    pcm.write(&[9; 480]);
+    p.on_event(AudioPlayerEvent::Start);
+    h.mode(Listen);
+    pcm.write(&[42; 480]);
+    p.on_event(AudioPlayerEvent::AddedDataToRing);
+    h.mode(Speaking);
+    p.on_event(AudioPlayerEvent::Stop);
+    h.drive();
+    h.drive();
+    h.peer.expect(id::NAVI_TTS_INIT).await;
+    let data = h.peer.expect(id::NAVI_TTS_DATA).await;
+    assert_eq!(data.body.len(), 640);
+    assert_eq!(&data.body[32..], 42i16.to_le_bytes().repeat(304));
+    h.peer.expect(id::NAVI_TTS_END).await;
+}
+#[tokio::test]
+async fn retired_phone_cannot_rearm_or_receive_pcm() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.listen(5).await;
+    h.link.record_phone(2);
+    h.mode(Listen);
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+    assert!(!h.link.speech_microphone(5, Some(&mut [0; 160])));
+    assert!(!h.link.microphone_requested());
+}
+#[tokio::test]
+async fn simultaneous_phone_replacement_releases_capture_before_new_listen() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.listen(5).await;
+    h.link.record_phone(2);
+    h.link.open_speech(2, 6, PcmFormat::MICROPHONE);
+    h.link.speech_mode(
+        2,
+        SpeechState {
+            entity: EntityEnum::Controller,
+            mode: Listen,
+        },
+    );
+    assert!(!h.link.speech_microphone(6, Some(&mut [0; 160])));
+    h.drive();
+    assert!(!h.link.recording());
+    h.peer.expect(id::MIC_RECORD_END).await;
+    assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
+    h.drive();
+    h.peer.expect(id::MIC_RECOG_START).await;
+    assert!(h.link.speech_microphone(6, Some(&mut [0; 160])));
+}
+#[tokio::test]
+async fn interrupted_ch4_call_keeps_first_samples_after_siri() {
+    let mut h = Hu::configured(Config {
+        telephony_mode: crate::config::TelephonyMode::DuplexCh4Ch5,
+        ..Default::default()
+    })
+    .await;
+    h.listen(5).await;
+    h.reply().await;
+    let (mut call, mut pcm) = h.player(12, Role::Telephony, 16000);
+    pcm.write(&[77; 320]);
+    call.on_event(AudioPlayerEvent::Start);
+    call.on_event(AudioPlayerEvent::Stop);
+    h.drive();
+    h.drive();
+    h.peer.expect(id::VR_STOP).await;
+    let idle = h.peer.expect(id::MODULE_STATUS).await;
+    assert_eq!(idle.body, openlife_md::proto::module_status(4, 0));
+    h.drive();
+    h.drive();
+    let data = h.peer.expect(id::NAVI_TTS_DATA).await;
+    assert_eq!(data.body[0], 77);
+    h.peer.expect(id::NAVI_TTS_END).await;
+}
+#[path = "duplex_ch3_ch5.rs"]
+mod duplex_ch3_ch5;
+#[tokio::test]
+async fn late_honda_identification_does_not_switch_an_open_siri_turn() {
+    let link = CarManager::new(Config::default());
+    let mut peer = Peer::new(&link).await;
+    peer.send(id::HU_PROTOCOL_VERSION, &[8, 2, 16, 0]).await;
+    peer.expect(id::MD_INFO).await;
+    peer.send(id::HU_VIDEO_ENCODER_INIT, &[8, 128, 10, 16, 208, 5, 24, 30])
+        .await;
+    peer.expect(id::VIDEO_ENCODER_INIT_DONE).await;
+    link.record_phone(1);
+    let mut h = Hu { link, peer };
+    h.listen(5).await;
+    h.peer
+        .send(id::HU_STATISTIC_INFO, b"\x22\x0820772104")
+        .await;
+    h.peer.expect(id::MD_AUTHEN_RESULT).await;
+    h.reply().await;
+    h.mode(SpeechMode::None);
+    h.drive();
+    h.peer.expect(id::VR_STOP).await;
+}
+#[tokio::test]
+async fn honda_siri_keeps_its_turn_when_the_same_channel_is_reported_again() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.listen(5).await;
+    h.peer
+        .send(id::HU_STATISTIC_INFO, b"\x22\x0820772104")
+        .await;
+    h.peer.expect(id::MD_AUTHEN_RESULT).await;
+    assert_eq!(h.link.arbiter().voice().assistant, Phase::Listen);
+    h.reply().await;
+    h.mode(SpeechMode::None);
+    h.drive();
+    h.peer.expect(id::VR_STOP).await;
+    assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
+    h.listen(5).await;
+    assert_eq!(h.link.arbiter().voice().assistant, Phase::Listen);
+    h.reply().await;
+}
+// Field trace 7: no HU wake command, an 80 ms first stream, then MainAudio
+// reopens for the answer while the phone remains in Speaking (13b5df6).
+#[tokio::test]
+async fn speaking_continues_on_a_reopened_siri_stream_without_another_listen() {
+    for reopen_before_idle in [false, true] {
+        let mut h = Hu::configured(Config::default()).await;
+        let (mut first, mut prefix) = h.player(11, Role::Speech, 24000);
+        h.mode(Listen);
+        h.link.speech_microphone(11, Some(&mut [0; 160]));
+        h.drive();
+        h.peer.expect(id::MIC_RECOG_START).await;
+        h.mode(Speaking);
+        prefix.write(&[0; 480 * 4]);
+        first.on_event(AudioPlayerEvent::Stop);
+        h.drive();
+        h.drive();
+        h.peer.expect(id::MIC_RECORD_END).await;
+        h.peer.expect(id::VR_INIT).await;
+        for _ in 0..4 {
+            h.peer.expect(id::VR_DATA).await;
+        }
+        h.drive();
+        if !reopen_before_idle {
+            h.peer.expect(id::VR_STOP).await;
+            h.peer.expect(id::MODULE_STATUS).await;
+        }
+        let (mut answer, mut pcm) = h.player(12, Role::Speech, 24000);
+        assert!(!h.link.speech_microphone(12, Some(&mut [0; 160])));
+        pcm.write(&[1400; 480]);
+        answer.on_event(AudioPlayerEvent::AddedDataToRing);
+        answer.on_event(AudioPlayerEvent::Start);
+        if reopen_before_idle {
+            h.drive();
+            h.peer.expect(id::VR_STOP).await;
+            h.peer.expect(id::MODULE_STATUS).await;
+        }
+        h.drive();
+        h.peer.expect(id::VR_INIT).await;
+        for i in 0..140 {
+            if i != 0 {
+                pcm.write(&[1400; 480]);
+                answer.on_event(AudioPlayerEvent::AddedDataToRing);
+                h.drive();
+            }
+            let packet = h.peer.expect(id::VR_DATA).await;
+            assert_eq!(packet.timestamp_ms, Some(i * 20));
+            assert!(packet.body.iter().any(|&byte| byte != 0));
+            assert!(!h.link.recording());
+        }
+        answer.on_event(AudioPlayerEvent::Stop);
+        h.drive();
+        h.drive();
+        h.peer.expect(id::VR_STOP).await;
+        h.mode(SpeechMode::None);
+        h.mode(Speaking);
+        let (mut opening, mut samples) = h.player(13, Role::Speech, 24000);
+        samples.write(&[700; 480]);
+        opening.on_event(AudioPlayerEvent::Start);
+        h.drive();
+        assert!(!h.link.owns_voice(SIRI));
+    }
+}
+
+#[tokio::test]
+async fn ch4_reply_reopens_after_empty_first_segment_but_not_after_cancellation() {
+    for cancelled in [false, true] {
+        let mut h = Hu::configured(Config {
+            siri_reply_channel: SiriReplyChannel::Ch4,
+            ..Default::default()
+        })
+        .await;
+        h.listen(5).await;
+        h.mode(Speaking);
+        h.drive();
+        h.peer.expect(id::MIC_RECORD_END).await;
+        h.peer.expect(id::MODULE_STATUS).await;
+        h.link.stop_speech(5, !cancelled);
+        h.drive();
+        h.drive();
+        let (mut answer, mut pcm) = h.player(6, Role::Speech, 16000);
+        pcm.write(&[1024; 320]);
+        answer.on_event(AudioPlayerEvent::Start);
+        h.drive();
+        if cancelled {
+            assert!(!h.link.owns_voice(SIRI));
+        } else {
+            h.peer.expect(id::NAVI_TTS_INIT).await;
+            assert_eq!(h.peer.expect(id::NAVI_TTS_DATA).await.body, 1024i16.to_le_bytes().repeat(320));
+            answer.on_event(AudioPlayerEvent::Stop);
+            h.drive();
+            h.peer.expect(id::NAVI_TTS_END).await;
+        }
+    }
+}
+#[tokio::test]
+async fn active_navigation_ends_before_siri_opens_the_microphone() {
+    let mut h = Hu::configured(Config::default()).await;
+    let (mut nav, mut samples) = h.player(8, Role::Nav, 16000);
+    samples.write(&[13; 320]);
+    nav.on_event(AudioPlayerEvent::Start);
+    h.peer.expect(id::NAVI_TTS_DATA).await;
+    h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+    h.mode(Listen);
+    h.link.speech_microphone(5, Some(&mut [0; 160]));
+    h.drive();
+    assert!(!h.link.recording());
+    h.peer.expect(id::NAVI_TTS_END).await;
+    h.drive();
+    h.peer.expect(id::MIC_RECOG_START).await;
+    drop(nav);
+    assert!(h.link.owns_voice(SIRI));
+}
+#[tokio::test]
+async fn full_host_channel_schedules_mic_control_retry() {
+    let mut h = Hu::configured(Config::default()).await;
+    for _ in 0..8 {
+        h.link
+            .send_command(HostCommand::Navigation(openlife_md::HostNavigation::SourceChanged))
+            .unwrap();
+    }
+    let request = h.link.request_microphone();
+    h.drive();
+    assert!(!h.link.recording());
+    assert_eq!(h.link.audio(Role::Speech).full.load(Ordering::Relaxed), 1);
+    tokio::task::yield_now().await;
+    h.drive();
+    h.peer.expect(id::MIC_RECOG_START).await;
+    drop(request);
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+}
+
+#[tokio::test]
+async fn reconnect_keeps_live_siri_stream_but_drops_the_previous_reply() {
+    let mut hu = Hu::configured(Config::default()).await;
+    hu.listen(5).await;
+    hu.reply().await;
+    hu.link.push_speech(5, &[99; 320]);
+    let handle = hu.link.session().unwrap();
+    drop(hu.peer);
+    handle.closed().await;
+    hu.link.reset_session();
+    hu.peer = Peer::connect(&hu.link).await;
+    hu.mode(Listen);
+    hu.drive();
+    hu.peer.expect(id::MIC_RECOG_START).await;
+    hu.reply().await;
+}
+
+#[tokio::test]
+async fn reconnect_resumes_active_listen_without_another_phone_mode_event() {
+    let mut hu = Hu::configured(Config::default()).await;
+    hu.listen(5).await;
+    let handle = hu.link.session().unwrap();
+    drop(hu.peer);
+    handle.closed().await;
+    hu.link.reset_session();
+    hu.peer = Peer::connect(&hu.link).await;
+    hu.drive();
+    assert!(hu.link.recording());
+    hu.peer.expect(id::MIC_RECOG_START).await;
+    hu.reply().await;
+}
+
+#[tokio::test]
+async fn reconnect_discards_prestart_pcm_only_once() {
+    let mut hu = Hu::configured(Config::default()).await;
+    let (mut player, mut pcm) = hu.player(1, Role::Media, 16000);
+    pcm.write(&[11; 64]);
+    player.on_event(AudioPlayerEvent::AddedDataToRing);
+    let handle = hu.link.session().unwrap();
+    drop(hu.peer);
+    handle.closed().await;
+    hu.link.reset_session();
+    pcm.write(&[22; 64]);
+    player.on_event(AudioPlayerEvent::AddedDataToRing);
+    hu.peer = Peer::connect(&hu.link).await;
+    pcm.write(&[33; 640]);
+    player.on_event(AudioPlayerEvent::Start);
+    assert_eq!(hu.link.audio(Role::Media).dropped.load(Ordering::Relaxed), 128);
+    let packet = hu.peer.expect(id::MEDIA_DATA).await;
+    assert_eq!(&packet.body[12..], 33i16.to_le_bytes().repeat(2042));
+}

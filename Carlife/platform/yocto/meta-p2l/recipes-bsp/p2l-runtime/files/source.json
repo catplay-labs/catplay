@@ -1,0 +1,14 @@
+{
+  "origin": "buildroot/board/ly2872/overlay",
+  "retained": [
+    "USB descriptor readiness, manager supervision and ACM recovery",
+    "p2l-boot-ready watchdog/FEL sequence",
+    "PID1 does not remount devtmpfs, bounded tmpfs and unmounted persist"
+  ],
+  "changes": [
+    "Per-board USB product/serial from board.conf",
+    "Independent upstream system daemon supervision",
+    "BlueZ state on RAM tmpfs",
+    "Carlife/platform external layer migration; independent USB mode manager without custom arm/beat heartbeat"
+  ]
+}

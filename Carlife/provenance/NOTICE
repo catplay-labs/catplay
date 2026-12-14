@@ -1,0 +1,56 @@
+LIVI
+Copyright (C) 2025-2026 Lasse Heitgres
+https://github.com/f-io/LIVI
+
+LIVI is free software, licensed under the GNU General Public License v3.0 or
+later (GPL-3.0-or-later). See LICENSE for the full text.
+
+Additional terms under section 7(b) of the GNU General Public License v3.0
+
+Any work that contains LIVI or a part of it, in source or object form, whether
+modified, unmodified or translated into another programming language, must
+retain the following attribution:
+
+    Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+
+The attribution must appear in the work's Appropriate Legal Notices, such as an
+About screen, and in its documentation, for example its README. Where LIVI's own
+About screen is kept, its copyright notice satisfies this term.
+
+---
+
+CatPlay P2L MFi adaptation
+
+Copied and adapted from f-io/LIVI commit
+35223bff6ac9e6da2372e6eaa512fd3b87be95b0:
+- native/crates/iap2-mfi/src/lib.rs (register and timing definitions)
+- native/crates/iap2-mfi/src/linux.rs (hardware authentication and retry semantics)
+- native/crates/livi-cp/src/auth_setup.rs (AirPlay MFi-SAP digest selection)
+
+The hardware implementation is in core/catplay_mfi/src/mfi_device_i2c.rs and the
+AirPlay digest change is in core/catplay_hap/src/backend/auth_setup.rs. The
+LIVI-derived portions are GPL-3.0-or-later with the attribution required above.
+The full license is retained as LIVI.LICENSE in this directory.
+
+CatPlay connection UI
+
+P2L calls the actual official c2a UiRenderer with its existing framebuffer,
+font, logo and keyframe cache. It does not carry a second renderer or asset copy.
+The official baseline is ba5e8fc58922a7aac00273c1e5ec915afa4273e6.
+
+Exo 2 is Copyright (c) 2013, Natanael Gama, with Reserved Font Name Exo,
+and licensed under SIL OFL 1.1. The complete notice is retained as Exo2-OFL.txt.
+x264 and libjpeg-turbo retain their upstream licenses in the native build inputs;
+no codec source snapshot or native binary is imported here.
+
+CarLife and RCS
+
+The imported CarLife modules and adapter reference implementation come from
+lycarplay 013c387bc5fd68e6c7384bded378a8f3b06b31a3. Their pinned protocol
+references are recorded in protocol-upstreams.json. The Carlife_on_box Apache-2.0
+license is retained as Carlife_on_box.LICENSE. The prior project's GPL text is
+retained as LICENSE. Per-file source attribution remains in the modules.
+
+The RCS record protocol and bounded CSM framing adapt DiPlay and xcertplay GPL-3.0
+behavior; detailed source mapping and license are in ../carplay-rcs/NOTICE.md and
+../carplay-rcs/LICENSE-GPL-3.0. No Kotlin or whole reference checkout is copied.

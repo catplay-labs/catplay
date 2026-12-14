@@ -1,0 +1,72 @@
+From: P2L Linux system integration
+Subject: [PATCH] serial: add a retained SRAM early console for RAM boot tests
+
+The box exposes no external UART. Select p2lsram,mmio,0x3c000 plus
+keep_bootcon in the RAM-test DT to retain the last 4080 log bytes across
+a watchdog reset into FEL. Normal boot arguments do not select this console.
+
+--- a/drivers/tty/serial/Makefile
++++ b/drivers/tty/serial/Makefile
+@@ -6,7 +6,7 @@
+ obj-$(CONFIG_SERIAL_CORE) += serial_base.o
+ serial_base-y := serial_core.o serial_base_bus.o serial_ctrl.o serial_port.o
+ 
+-obj-$(CONFIG_SERIAL_EARLYCON) += earlycon.o
++obj-$(CONFIG_SERIAL_EARLYCON) += earlycon.o earlycon-p2l-sram.o
+ obj-$(CONFIG_SERIAL_EARLYCON_SEMIHOST) += earlycon-semihost.o
+ obj-$(CONFIG_SERIAL_EARLYCON_RISCV_SBI) += earlycon-riscv-sbi.o
+ 
+--- /dev/null
++++ b/drivers/tty/serial/earlycon-p2l-sram.c
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-2.0
++/* RAM-test early console: one retained SRAM page, never Flash. */
++#include <linux/console.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/serial_core.h>
++
++#define P2L_SRAM_BASE 0x0003c000
++#define P2L_SRAM_BYTES 4096
++#define P2L_SRAM_HEADER 16
++#define P2L_SRAM_CAPACITY (P2L_SRAM_BYTES - P2L_SRAM_HEADER)
++#define P2L_SRAM_MAGIC 0x4c325053
++
++static u32 p2l_sram_position;
++static u32 p2l_sram_total;
++
++static void p2l_sram_write(struct console *console, const char *text,
++                           unsigned int count)
++{
++    struct earlycon_device *device = console->data;
++    void __iomem *base = device->port.membase;
++
++    while (count--) {
++        writeb(*text++, base + P2L_SRAM_HEADER + p2l_sram_position);
++        p2l_sram_position++;
++        if (p2l_sram_position == P2L_SRAM_CAPACITY)
++            p2l_sram_position = 0;
++        p2l_sram_total++;
++    }
++    writel(p2l_sram_position, base + 4);
++    writel(p2l_sram_total, base + 8);
++}
++
++static int __init p2l_sram_setup(struct earlycon_device *device,
++                                const char *options)
++{
++    void __iomem *base = device->port.membase;
++
++    if (device->port.mapbase != P2L_SRAM_BASE || !base)
++        return -EINVAL;
++    /* The page-aligned earlycon mapping covers this single SRAM page. */
++    p2l_sram_position = 0;
++    p2l_sram_total = 0;
++    writel(0, base + 4);
++    writel(0, base + 8);
++    writel(1, base + 12);
++    writel(P2L_SRAM_MAGIC, base);
++    device->con->write = p2l_sram_write;
++    return 0;
++}
++EARLYCON_DECLARE(p2lsram, p2l_sram_setup);

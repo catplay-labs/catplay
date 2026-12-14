@@ -1,0 +1,2 @@
+# Desktop audio only; not part of the embedded Rust binary.
+sounddevice==0.5.6

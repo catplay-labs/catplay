@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "linux": {
+    "version": "7.2.7",
+    "archive": "linux-7.2.7.tar.xz",
+    "sha256": "4ac34c47db2540ffb2713943f8d891ff1702e0ba6934525a493b7d1cad43145a"
+  },
+  "aic8800": {
+    "repository": "radxa-pkg/aic8800",
+    "revision": "6e076049b719ac2ff7ce5c92786a680407b11cdb",
+    "archive": "aic8800-6e076049b719ac2ff7ce5c92786a680407b11cdb.tar.gz",
+    "sha256": "1e85f4f82b6eb1eaf91072662577ad1642b63fba1b45f2b9148c6f475e7e82ef",
+    "license": {
+      "src/*": "GPL-2.0",
+      "packaging": "GPL-3.0-or-later",
+      "debian/patches/*": "same as src/ (upstream notice)"
+    },
+    "patches": [
+      {
+        "path": "debian/patches/fix-sdio-firmware-path.patch",
+        "sha256": "bca68c0e3c19316c186482e82d27d8c293530bca8e87516c7e7816b20a138636"
+      },
+      {
+        "path": "debian/patches/fix-sdio-fall-through.patch",
+        "sha256": "1181051f83e1739340cf70bf7ffee64edcd91abf397bab513e5aca32bf40d700"
+      },
+      {
+        "path": "debian/patches/fix-debug-file-with-no-debug-symbols.patch",
+        "sha256": "9096428a158f9de62de1d1534817c06c5c5406ac4df8848deb17013471f660bc"
+      },
+      {
+        "path": "debian/patches/fix-pcie-build.patch",
+        "sha256": "1b0783198624c8883b6df38853b5135cf59cb9a8beb13b4ba722b75febc6f7fe"
+      },
+      {
+        "path": "debian/patches/fix-pcie-firmware-path.patch",
+        "sha256": "e381f09725366f7233ed3e50bb7f8a019d14d84570298af285887ceca13c6acd"
+      },
+      {
+        "path": "debian/patches/fix-usb-firmware-path.patch",
+        "sha256": "585a5524df4d4017bad15712bdc8b7f078fee6c9a52ad19a6f3e53751facb294"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.1-build.patch",
+        "sha256": "f946affbd2f198f1f956787543abd61fef9502bf02994192100a96cdf3fc399d"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.7-build.patch",
+        "sha256": "0cae7306bb59e936c03eedf2a5dbf9d8c9dee62d339d60aa4ab28be065591ac4"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.5-build.patch",
+        "sha256": "355ae84f6f14cc7cd2f50a6c7d9d021b4bd9ccf40bdf3e232e71fcdb773434bd"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.9-build.patch",
+        "sha256": "1b6a84d52627a8b80ccac50a7cf235a2b4454eef6fb4b3ad07cd8a5b32587999"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.13-build.patch",
+        "sha256": "bf0bf9442aeb87572411e1b005623a55eb00b761b35562d2d49ae5d46288d308"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.14-build.patch",
+        "sha256": "acd8259196b6a592f1cb4b30ca90f31e50f7edd062349ee6e0450138c586073b"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.15-build.patch",
+        "sha256": "a0d6b78f49fbb5bd8ae09bd317f0241d13fb93c050c3659e3ee739872f7b054c"
+      },
+      {
+        "path": "debian/patches/fix-allwinner-dkms.patch",
+        "sha256": "1aa4141730262e950eff8d82c5383331333b5a8bf76cd45db35c6e4f1aaad8e2"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.16-build.patch",
+        "sha256": "29f4793c7597cafefc5a3f24d91da5e7a91f7e8e21b5432767484119174302b6"
+      },
+      {
+        "path": "debian/patches/fix-usb-build.patch",
+        "sha256": "d8ce371f561c9e3c69c67968cffabc9ff825e19572624c94253998495b7f9e7f"
+      },
+      {
+        "path": "debian/patches/fix-aic_btusb-use-bluez-by-default.patch",
+        "sha256": "3471a0d179577a0d5cd809aabb81106eae04a3f27bd0efcd6c07ab92bbc6b96f"
+      },
+      {
+        "path": "debian/patches/fix-usbc1-controller-wifi-rate-of-sun60iw2p1.patch",
+        "sha256": "99ba82749e052f074f9d18e27ff7dfa039f222ceaba150de31d89bf82ff5e5ad"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.17-build.patch",
+        "sha256": "66f6e88edacc71f3d17875479f7d82b2a0c4d984e12fd8bf72bd5fa9965802ad"
+      },
+      {
+        "path": "debian/patches/fix-Lower-the-debugging-log-level.patch",
+        "sha256": "0430f41d4b8c3fa72ec989d1623b0cb6ada18bc6de179b85cc21ee754107b9b0"
+      },
+      {
+        "path": "debian/patches/fix-linux-6.19-build.patch",
+        "sha256": "d6ba880db9a9cfec004303a48a6a71e19805a0ffcaea1ad98faf42ba1bf02083"
+      },
+      {
+        "path": "debian/patches/fix-vmalloc-not-include.patch",
+        "sha256": "d6bd7a495dfb67ab96314acc031c854f5d4dfa3399bad91827ff9c9d23403951"
+      },
+      {
+        "path": "debian/patches/fix-build-on-low-memory-devices.patch",
+        "sha256": "940b5f15f67e5ff740528977f7dc73a376e149918820eb2ddd9e063559a7b942"
+      },
+      {
+        "path": "debian/patches/fix-linux-7.1-build.patch",
+        "sha256": "ad21de1e31059823cc30ae5c74f3aa0cae66f726784bbb359456f01524b3f508"
+      },
+      {
+        "path": "debian/patches/fix-usb-suspend-reboot-hang.patch",
+        "sha256": "623895e3b7de82682cefcd57fda5bb4b6f52379cb7cd16b1b75100f97949eaea"
+      }
+    ],
+    "archive_url": "https://api.github.com/repos/radxa-pkg/aic8800/tarball/6e076049b719ac2ff7ce5c92786a680407b11cdb",
+    "patch_application": {
+      "order": "debian/patches/series, as listed below",
+      "scope": "Only complete diff --git a/src/SDIO/ sections; retain exact section text and order",
+      "strictness": "patch --batch --fuzz=0 -p1",
+      "pre_patches": "kernel/patches-aic8800/pre/*.patch",
+      "post_patches": "kernel/patches-aic8800/*.patch"
+    }
+  },
+  "firmware": {
+    "baseline": "catplay-labs/catplay-firmware@bd33f3286a7bac6b2569d331441332ccf3201f54",
+    "staged": false,
+    "reason": "Board calibration and matching AIC firmware bundle not yet validated"
+  }
+}

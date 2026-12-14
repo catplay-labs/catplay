@@ -83,7 +83,9 @@ where
 
         self.token.cancel();
         if let Some(thread_handle) = self.task.take() {
-            let _ = thread_handle.await;
+            if let Err(error) = thread_handle.await {
+                error!("join TCP server and accepted sessions during shutdown: {error:?}");
+            }
         }
     }
 }

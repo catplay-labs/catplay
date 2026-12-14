@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/run/root
+while [ ! -c /dev/ttyGS0 ]; do sleep 1; done
+# Keep a waiting parent: BusyBox setsid has no --wait option, and init must
+# supervise the lifetime of the interactive shell rather than its launcher.
+setsid -c /bin/sh -il < /dev/ttyGS0 > /dev/ttyGS0 2>&1 &
+console_pid=$!
+if wait "$console_pid"; then status=0; else status=$?; fi
+printf '<6>p2l-console: shell pid %s exited (status %s)\n' "$console_pid" "$status" > /dev/kmsg

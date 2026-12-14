@@ -22,6 +22,35 @@ use crate::{
     CsmSessionResult, CsmSessionStatus,
 };
 
+use catplay_iap2_link::{LSPNegotiator, LSPPayload, SessionType};
+
+struct ControlOnlyLspNegotiator;
+
+impl LSPNegotiator for ControlOnlyLspNegotiator {
+    fn start(&self) -> LSPPayload {
+        let mut lsp = LSPPayload::bluetooth();
+        lsp.sessions
+            .retain(|session| session.session_type != SessionType::FileTransfer);
+        lsp
+    }
+
+    fn counter(&self, offer: &LSPPayload, _round: u32) -> Option<LSPPayload> {
+        if !offer
+            .sessions
+            .iter()
+            .any(|session| session.session_type == SessionType::FileTransfer)
+        {
+            return None;
+        }
+        log::warn!("Countering iAP2 LSP offer to exclude FILE sessions in a control-only session");
+        let mut counter = offer.clone();
+        counter
+            .sessions
+            .retain(|session| session.session_type != SessionType::FileTransfer);
+        Some(counter)
+    }
+}
+
 /// Async Tokio-based client for iAP2.
 #[derive(EventSleeper, EventReconciler)]
 #[reconcile_error(CsmSessionError)]
@@ -29,6 +58,8 @@ use crate::{
 #[sleep(deadline_maybe(self.deadline))]
 #[allow(unused)]
 pub struct AsyncClient {
+    files_enabled: bool,
+    csm_input: super::csm_stream::CsmStream,
     files: BTreeMap<u8, InflightFileTransfer>,
     status: Arc<Mutex<CsmSessionStatus>>,
     handle: CsmClientHandleRef,
@@ -65,6 +96,7 @@ pub struct AsyncClient {
 }
 
 pub struct AsyncHandle {
+    files_enabled: bool,
     server: bool,
     remote: CsmRemote,
     notify: Notify,
@@ -169,6 +201,9 @@ impl CsmClientHandle for AsyncHandle {
     }
 
     fn send_file_reserve(&self) -> Option<u8> {
+        if !self.files_enabled {
+            return None;
+        }
         self.link
             .lock()
             .unwrap()
@@ -178,6 +213,12 @@ impl CsmClientHandle for AsyncHandle {
     }
 
     fn send_file(&self, file_id: u8, file_type: u16, setup_data: &[u8], source: Vec<u8>) {
+        if !self.files_enabled {
+            log::error!("reject FILE transfer {file_id}: this iAP2 session accepts only control messages");
+            self.link.lock().unwrap().close();
+            self.notify.notify();
+            return;
+        }
         self.link.lock().unwrap().files().send_file(
             FileTransferReserved(file_id),
             file_type,
@@ -228,8 +269,18 @@ impl AsyncClient {
         let (link_events_tx, link_events_rx) = mpsc::unbounded();
         let notify = Notify::new();
 
-        let link = Arc::new(Mutex::new(LinkLayer::new(server, move |ev| {
-            let _ = link_events_tx.unbounded_send(ev);
+        let files_enabled = session.supports_file_transfer();
+        let negotiator: Box<dyn catplay_iap2_link::LSPNegotiator> = if files_enabled {
+            Box::new(catplay_iap2_link::SimpleLSPNegotiator::new(
+                catplay_iap2_link::LSPPayload::bluetooth(),
+            ))
+        } else {
+            Box::new(ControlOnlyLspNegotiator)
+        };
+        let link = Arc::new(Mutex::new(LinkLayer::new_with_lsp_negotiator(server, negotiator, move |ev| {
+            if let Err(error) = link_events_tx.unbounded_send(ev) {
+                warn!("deliver iAP2 link event: {error:?}");
+            }
         })));
         let lingo = Arc::new(Mutex::new(LingoLinkLayer::with_role(server)));
 
@@ -237,6 +288,7 @@ impl AsyncClient {
 
         let status = Arc::new(Mutex::new(Default::default()));
         let handle = Arc::new(AsyncHandle {
+            files_enabled,
             server,
             remote,
             notify: notify.clone(),
@@ -247,6 +299,7 @@ impl AsyncClient {
 
         (
             Self {
+                files_enabled,
                 status: status.clone(),
                 handle,
                 coder: PacketCoder::new(false),
@@ -265,6 +318,7 @@ impl AsyncClient {
                 link_events_rx,
                 pending_tx: None,
                 files: Default::default(),
+                csm_input: Default::default(),
             },
             AsyncClientDrain::new(tx.1),
         )
@@ -283,14 +337,32 @@ impl AsyncClient {
     }
 
     pub fn read_frame_buf(&mut self, buf: &[u8]) {
-        self.rx_buf.extend_from_slice(buf);
-
-        while let Ok(Some(packet)) = self.coder.decode(&mut self.rx_buf) {
-            #[cfg(debug_assertions)]
-            debug!("Forwarding packet to link handler: <- {packet:?}");
-            self.link.lock().unwrap().read(packet);
-            self.notify.notify();
+        if let Err(error) = self.read_frame_buf_checked(buf) {
+            // The existing API reports input errors through the owner's reconciler.
+            self.error = Some(error);
         }
+    }
+
+    /// Read bounded link input and report whether a complete valid link frame was received.
+    /// Partial frames remain buffered; codec errors propagate to the caller.
+    pub fn read_frame_buf_checked(&mut self, mut buf: &[u8]) -> CsmSessionResult<bool> {
+        const MAX_LINK_INPUT: usize = 64 * 1024;
+        let mut received = false;
+        while !buf.is_empty() {
+            let room = MAX_LINK_INPUT - self.rx_buf.len();
+            if room == 0 {
+                return Err("iAP2 link input exceeds 64 KiB reassembly budget".into());
+            }
+            let count = buf.len().min(room).min(1024);
+            self.rx_buf.extend_from_slice(&buf[..count]);
+            buf = &buf[count..];
+            while let Some(packet) = self.coder.decode(&mut self.rx_buf)? {
+                self.link.lock().unwrap().read(packet);
+                self.notify.notify();
+                received = true;
+            }
+        }
+        Ok(received)
     }
 
     pub fn read_frame(&mut self, frame: &PacketFrame<Vec<u8>>) {
@@ -416,16 +488,10 @@ impl AsyncClient {
                     }
                 }
                 LinkEvent::ReadCsm(value) => {
-                    trace!("Received CSM bytes: {value:?}");
-
-                    let registry = CsmPacketRegistry::static_registry();
-                    let Some(pkt) = registry.decode(&value) else {
-                        return Err(CsmSessionError::ReceivedCorruptedCsmPayload);
-                    };
-
-                    #[cfg(debug_assertions)]
-                    debug!("Received CSM: <- {pkt:?}");
-                    self.session.respond(pkt, self.handle.clone()).await?;
+                    self.csm_input.push(&value)?;
+                    while let Some(packet) = self.csm_input.next()? {
+                        self.session.respond(packet, self.handle.clone()).await?;
+                    }
                 }
                 LinkEvent::Write(packet) => {
                     #[cfg(debug_assertions)]
@@ -462,6 +528,9 @@ impl AsyncClient {
                     self.notify.notify();
                 }
                 LinkEvent::FileTransfer(id, file) => {
+                    if !self.files_enabled {
+                        return Err(format!("reject FILE transfer {id} before allocation: session does not support FILE").into());
+                    }
                     trace!("File event @ {id}: {file:?}");
                     if let Some((id, local_event)) = self.on_file_event(id, file) {
                         match &local_event {
@@ -505,3 +574,7 @@ impl Drop for AsyncClient {
         self.handle.disconnect();
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/file_policy.rs"]
+mod file_policy_tests;

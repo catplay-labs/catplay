@@ -6,15 +6,17 @@ edition = "2024"
 [dependencies]
 
 # CatPlay
+catplay_rcs = { path = "../../Carlife/carplay-rcs" }
+catplay_iap2_link = { path = "../../core/catplay_iap2_link" }
 catplay_mfi = { path = "../../core/catplay_mfi" }
-catplay_hap = { path = "../../core/catplay_hap" }
+catplay_hap = { path = "../../core/catplay_hap", default-features = false }
 catplay_csm = { path = "../../core/catplay_csm" }
 catplay_bonjour = { path = "../../core/catplay_bonjour" }
 catplay_util = { path = "../../core/catplay_util" }
 catplay_tracing = { path = "../../core/catplay_tracing" }
 catplay_plist = { path = "../../core/catplay_plist" }
 catplay_ring = { path = "../catplay_ring" }
-catplay_audio = { path = "../catplay_audio" }
+catplay_audio = { path = "../catplay_audio", default-features = false }
 
 catplay_tokio = { path = "../../async/catplay_tokio" }
 catplay_iap2_client = { path = "../../async/catplay_iap2_client" }
@@ -53,10 +55,16 @@ macaddr = "1.0.1"
 rand = "0.9.2"
 
 [dev-dependencies]
+tokio = { version="1.48.0", features=["test-util"] }
 mockall = "0.13.1"
 serde_json = "1.0"
 
 [features]
+upstream-hap-defaults = ["catplay_hap/default"]
+upstream-audio-defaults = ["catplay_audio/default"]
+audio-aac = ["catplay_audio/aac_enc", "catplay_audio/aac_dec"]
+audio-opus = ["catplay_audio/opus_enc", "catplay_audio/opus_dec"]
+
 tx = []
 bonjour = []
 tracing = []
@@ -72,4 +80,4 @@ screen_prefetch_chacha = []
 # This should offer almost 100% cache hit rate at the cost of zero thermal efficiency
 # and additional latency for high-priority threads.
 screen_prefetch_chacha_burning = []
-default = ["tx", "bonjour", "tracing", "screen_prefetch_aes", "screen_prefetch_chacha"]
+default = ["upstream-hap-defaults", "upstream-audio-defaults", "tx", "bonjour", "tracing", "screen_prefetch_aes", "screen_prefetch_chacha"]

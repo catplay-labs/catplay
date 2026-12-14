@@ -1,0 +1,7 @@
+#!/bin/sh
+# The device tree binds RTL8733BS to the native H5 serdev driver.
+set -eu
+modprobe crc-ccitt
+modprobe btrtl
+modprobe hci_uart
+modprobe 8733bs

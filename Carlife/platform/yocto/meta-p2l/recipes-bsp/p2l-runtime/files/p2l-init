@@ -1,0 +1,89 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/run/root
+
+log() {
+    printf 'p2l-init: %s\n' "$*"
+    if [ -w /dev/kmsg ]; then
+        printf '<6>p2l-init: %s\n' "$*" > /dev/kmsg
+    fi
+}
+
+must() {
+    if "$@"; then
+        return 0
+    else
+        rc=$?
+        log "early boot operation failed ($rc): $*; starting recovery init"
+        exec /bin/busybox init
+    fi
+}
+
+must mount -t proc proc /proc
+must mount -t sysfs sysfs /sys
+if ! mount -t pstore -o nosuid,nodev,noexec pstore /sys/fs/pstore; then
+    log "cannot mount /sys/fs/pstore; previous kernel records unavailable"
+fi
+# CONFIG_DEVTMPFS_MOUNT mounts /dev before PID 1; keep that existing mount.
+
+# Keep the loader's 16-second watchdog until a USB debug gadget binds. This
+# does not depend on a host configuring it. A broken debug startup returns to FEL.
+must mkdir -p /dev/pts /dev/shm
+must mount -t devpts -o mode=0620,gid=5 devpts /dev/pts
+must mount -t tmpfs -o mode=0755,size=2m tmpfs /run
+must mount -t tmpfs -o mode=1777,size=8m tmpfs /tmp
+must mount -t tmpfs -o mode=0755,size=1m tmpfs /var
+must mount -t tmpfs -o mode=1777,size=2m tmpfs /dev/shm
+must mkdir -p /run/root /run/p2l /run/lock /run/dbus /var/log /var/lib/dbus
+must ln -s /run /var/run
+must ln -s /run/lock /var/lock
+must ln -s /tmp /var/tmp
+if [ -e /etc/p2l/business ]; then
+    if /usr/sbin/p2l-persist-init; then
+        log "business persistence ready; application autostart enabled"
+    else
+        rc=$?
+        log "business persistence unavailable ($rc); application and Bluetooth stay stopped; recovery services continue"
+    fi
+else
+    must mkdir -p /var/lib/bluetooth
+    log "base recovery image; /persist remains unmounted; application initially stopped"
+fi
+if /usr/sbin/p2l-device early-init; then
+    log "device identity and queued settings ready"
+else
+    rc=$?
+    log "identity/settings initialization failed ($rc); business services remain disabled"
+    if [ -e /run/p2l/persist-ready ]; then must rm /run/p2l/persist-ready; fi
+fi
+# Fixed identity is independent of radio startup and user display-name changes.
+if device_hostname=$(/usr/sbin/p2l-device hostname); then
+    must hostname "$device_hostname"
+else
+    rc=$?
+    log "hardware hostname unavailable ($rc); entering recovery init"
+    exec /bin/busybox init
+fi
+must ip addr add 127.0.0.1/8 dev lo
+must ip link set lo up
+
+if mount -t configfs configfs /sys/kernel/config; then
+    log "configfs mounted; USB ADB starts under init supervision"
+else
+    rc=$?
+    log "configfs mount failed ($rc); boot watchdog remains armed for FEL recovery"
+fi
+
+# Optional LY2872 hardware: a failed indicator must not block boot.
+if [ -e /dev/p2l-led ]; then
+    if echo ready > /dev/p2l-led; then
+        log "board LED indicates base system ready"
+    else
+        rc=$?
+        log "cannot set board LED ready state ($rc); boot continues"
+    fi
+fi
+log "base system ready; root is read-only"
+log "USB and upstream system services start independently under init supervision"
+exec /bin/busybox init

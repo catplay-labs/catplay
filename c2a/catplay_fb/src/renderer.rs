@@ -3,7 +3,7 @@ use std::{path::PathBuf, time::Instant};
 
 use ab_glyph::InvalidFont;
 use image::ImageError;
-use log::{debug, warn};
+use log::debug;
 
 use crate::{Anchor, AssetCache, AssetCacheError, Canvas, DirtyRect, Surface, TextAlign, UiRect, resolve_rect};
 
@@ -15,6 +15,10 @@ pub enum AssetType {
 
 #[derive(Clone, PartialEq)]
 pub enum RenderOp {
+    Geometry {
+        shape: crate::Geometry,
+        rgba: u32,
+    },
     SetBackground {
         rgba: u32,
     },
@@ -60,6 +64,11 @@ pub enum RenderOp {
 impl fmt::Debug for RenderOp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Geometry { shape, rgba } => f
+                .debug_struct("Geometry")
+                .field("shape", shape)
+                .field("rgba", rgba)
+                .finish(),
             Self::SetBackground { rgba } => f.debug_struct("SetBackground").field("rgba", rgba).finish(),
             Self::LoadAsset { id, path, asset_type } => f
                 .debug_struct("LoadAsset")
@@ -151,6 +160,15 @@ impl Renderer {
         for op in ops {
             let start = Instant::now();
             match op {
+                RenderOp::Geometry { shape, rgba } => {
+                    shape.draw(&mut self.fb, *rgba);
+                    self.fb.add_dirty(DirtyRect {
+                        x: 0,
+                        y: 0,
+                        w: self.fb.width as _,
+                        h: self.fb.height as _,
+                    });
+                }
                 RenderOp::SetBackground { rgba } => {
                     Canvas::fill(&mut self.fb, *rgba);
 
@@ -238,7 +256,7 @@ impl Renderer {
                 RenderOp::ReleaseFont { id } => self.assets.release_font(id),
             }
 
-            warn!("Finished OP {op:?} in {:?}", Instant::now() - start);
+            debug!("Finished UI operation in {:?}", Instant::now() - start);
         }
 
         Ok(())

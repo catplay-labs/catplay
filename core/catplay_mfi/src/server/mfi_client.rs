@@ -52,6 +52,18 @@ impl MfiDeviceRemoteClient {
 }
 
 impl MfiDevice for MfiDeviceRemoteClient {
+    fn protocol_major(&self) -> MfiResult<u8> {
+        let socket_addr = self.addr.to_socket_addrs()?.next().ok_or("MFi server address did not resolve")?;
+        let mut stream = TcpStream::connect_timeout(&socket_addr, Duration::from_millis(1000))?;
+        stream.set_write_timeout(Some(Duration::from_millis(1000)))?;
+        stream.set_read_timeout(Some(Duration::from_millis(5000)))?;
+        let version = send_command(&mut stream, 0x03, &[])?;
+        match version.as_slice() {
+            [major @ (2 | 3)] => Ok(*major),
+            _ => Err(MfiI2cError::Other(format!("invalid remote MFi protocol response: {version:?}"))),
+        }
+    }
+
     fn read_certificate(&self) -> MfiResult<Vec<u8>> {
         let mut cached_cert = self.certificate.lock().unwrap();
         if !cached_cert.is_empty() {
