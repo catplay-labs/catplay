@@ -1,0 +1,17 @@
+P2L Connection UI Regular is a modified subset of Noto Sans CJK SC Regular.
+Original font copyright: © 2014-2021 Adobe (http://www.adobe.com/).
+The source font and this subset are licensed under the SIL Open Font License
+1.1. See OFL.txt. The original copyright/name/license records are retained in
+the font. The subset family and PostScript names have been changed.
+
+Source: notofonts/noto-cjk
+Revision: f8d157532fbfaeda587e826d4cd5b21a49186f7c
+Path: Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf
+Source SHA-256: 2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b
+Source bytes: 16437364
+Subset tool: fonttools 4.60.2, tools/subset-font.py
+Coverage: assets/characters.txt; fixed final v12 Chinese copy and punctuation,
+printable ASCII U+0020..U+007E, and U+2026 for name truncation.
+Regenerate with python3 tools/subset-font.py /path/to/NotoSansCJKsc-Regular.otf
+from Carlife/app. Add --name for each deployed name with extra visible glyphs.
+tests/connection_copy.txt records the three screens in drawing order.
