@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+captures/
+*.jsonl
+*.wav
+!tests/fixtures/*.wav
