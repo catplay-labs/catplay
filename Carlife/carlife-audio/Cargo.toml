@@ -1,0 +1,8 @@
+[package]
+name = "lycarplay_carlife_audio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+crossbeam-queue = "=0.3.14"

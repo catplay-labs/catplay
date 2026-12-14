@@ -1,0 +1,41 @@
+# CarLife tuning for the LY2872 RAM sample. Debug is RAM-only and has no config key.
+ssid = "P2L-ly2872"
+password = "change-me-before-use"
+wifi_channel = 36
+iface = "wlan0"
+persist_dir = "/tmp/p2l"
+oem_bt_mac = ""
+# "downlink_only" uses CH4. "duplex_ch3_ch5" interrupts music for calls on CH3,
+# "duplex_ch4_ch5" uses CH4. Both duplex modes capture CH5. "muted" disables call audio.
+telephony_mode = "downlink_only"
+siri_reply_channel = "ch5" # Siri listens on CH5 first, then replies on "ch5" (VR) or "ch4".
+mic_after_tips_ms = 0
+ch4_sample_rate = 16000
+carlife_transport = "usb" # "tcp_listen" for PC tool / ADB-forward tests
+carlife_tcp_bind = "127.0.0.1"
+
+[audio_latencies_ms.media]
+input = 0
+output = 0
+[audio_latencies_ms.telephony]
+input = 0
+output = 0
+[audio_latencies_ms.speech_recognition]
+input = 0
+output = 0
+[audio_latencies_ms.alert]
+input = 0
+output = 0
+[audio_latencies_ms.nav]
+input = 0
+output = 0
+
+# Music and CH3 calls allow 0–600 ms startup delay. Other delays are limited by voice_buffer_ms.
+[playback]
+media_start_ms = 0
+nav_start_ms = 32
+speech_start_ms = 32
+telephony_start_ms = 32
+voice_buffer_ms = 80
+mic_buffer_ms = 160
+max_video_fps = 30
