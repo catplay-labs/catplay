@@ -87,7 +87,8 @@ impl AirPlayServer {
 
     pub fn start_advertise(&mut self) -> io::Result<()> {
         let bonjour = Bonjour::with_iface(&self.iface, BonjourType::Ipv6AndIpv4)?;
-        let entry = AirPlayReceiver::bonjour(self.profile, self.homekit.clone(), self.mac_addr);
+        let mut entry = AirPlayReceiver::bonjour(self.profile, self.homekit.clone(), self.mac_addr);
+        (self.sink)().configure_bonjour(&mut entry);
         let handle = bonjour.register::<AirPlayBonjourEntry>(entry, "carplay.local.", "carplay", self.port, &[])?;
 
         self.bonjour_entry.replace(handle);
@@ -121,7 +122,12 @@ impl AirPlayServer {
 
 impl AsyncShutdown for AirPlayServer {
     async fn shutdown(&mut self) {
-        // TODO
+        self.stop_inviting();
+        self.bonjour_entry.take();
+        self.bonjour.take();
+        // TcpServer cancellation drains every accepted RTSP session, including
+        // pending pairing requests that may still write HomeKit storage.
+        self.listener_handle.take().shutdown().await;
     }
 }
 
@@ -130,3 +136,7 @@ impl Drop for AirPlayServer {
         debug!("AirPlayServer was dropped!");
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/server_shutdown.rs"]
+mod tests;

@@ -57,6 +57,10 @@ impl TcpSession for ScreenReceiverSession {
     type Codec = ScreenFrameCodec;
     type Error = RtspError;
 
+    async fn on_connected(&mut self) -> RtspResult<()> {
+        self.sink.on_connected().await
+    }
+
     fn init_codec(&mut self) -> RtspResult<ScreenFrameCodec> {
         Ok(ScreenFrameCodec::new_with_flags(
             self.cipher,

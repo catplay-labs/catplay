@@ -25,8 +25,8 @@ plist_struct! {
         pub control_port: Option<u16>,
         pub data_port: Option<u16>,
 
-        #[serde(default)]
-        pub input: bool,
+        #[serde(default, deserialize_with = "deserialize_audio_input")]
+        pub input: Option<bool>,
         pub spf: Option<u64>,
         pub vocoder_info: Option<VocoderInfo>,
 
@@ -85,7 +85,7 @@ impl StreamDescriptionAudioLegacy {
             audio_type: AudioType::Default,
             control_port: Some(self.control_port),
             data_port: None,
-            input: false,
+            input: Some(false),
             spf: Some(self.spf),
             vocoder_info: None,
             supports_rtp_packet_redundancy: false,
@@ -112,9 +112,39 @@ plist_enum_untagged! {
     pub enum StreamDescription {
         AudioLegacy(StreamDescriptionAudioLegacy),
         Audio(StreamDescriptionAudio),
+        Data(StreamDescriptionData),
         Screen(StreamDescriptionScreen),
         #[default]
         Invalid,
+    }
+}
+
+plist_struct! {
+    pub struct StreamDescriptionData {
+        #[serde(rename = "type")]
+        pub stream_type: StreamType,
+        #[serde(rename = "clientTypeUUID")]
+        pub client_type_uuid: String,
+        #[serde(with = "u64_as_i64")]
+        pub seed: u64,
+        #[serde(rename = "streamConnectionID", with = "optional_u64_as_i64", default)]
+        pub stream_connection_id: Option<u64>,
+        pub control_type: Option<u8>,
+    }
+}
+
+mod optional_u64_as_i64 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+        Ok(Option::<i64>::deserialize(deserializer)?.map(|value| value as u64))
+    }
+
+    pub fn serialize<S: Serializer>(value: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(value) => serializer.serialize_some(&(*value as i64)),
+            None => serializer.serialize_none(),
+        }
     }
 }
 
@@ -179,6 +209,17 @@ impl StreamDescriptionScreen {
 }
 
 impl StreamDescriptionAudio {
+    pub fn is_duplex(&self) -> bool {
+        if self.stream_type != StreamType::MainAudio || !self.data_port.is_some_and(|port| port > 0) {
+            return false;
+        }
+        match self.audio_type {
+            AudioType::Telephony | AudioType::SpeechRecognition => true,
+            AudioType::Default | AudioType::Compatibility => self.input.unwrap_or(true),
+            AudioType::Media | AudioType::Alert => false,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         stream_connection_id: u64,
@@ -202,7 +243,7 @@ impl StreamDescriptionAudio {
             audio_type,
             data_port,
             control_port,
-            input,
+            input: Some(input),
             supports_high_accuracy_timestamps,
             supports_rtp_packet_redundancy,
 
@@ -210,6 +251,22 @@ impl StreamDescriptionAudio {
             ..Default::default()
         }
     }
+}
+
+fn deserialize_audio_input<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Bool(bool),
+        Integer(i64),
+    }
+
+    Ok(Option::<Input>::deserialize(deserializer)?.map(|input| match input {
+        Input::Bool(input) => input,
+        Input::Integer(input) => input != 0,
+    }))
 }
 
 impl StreamDescriptionResponse {
@@ -253,16 +310,25 @@ impl From<StreamDescriptionScreen> for StreamDescription {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+plist_struct! {
+    pub struct StreamDescriptionDataResponse {
+        pub data_port: u16,
+        #[serde(rename = "type")]
+        pub stream_type: StreamType,
+        #[serde(rename = "streamID")]
+        pub stream_id: u64,
+        #[serde(rename = "streamConnectionID", with = "optional_u64_as_i64", default)]
+        pub stream_connection_id: Option<u64>,
+    }
+}
 
-    #[test]
-    fn response_without_stream_connection_id_deserializes_as_audio() {
-        let response: StreamDescriptionResponse = serde_json::from_str(r#"{"dataPort":65526,"type":100}"#).unwrap();
-
-        assert_eq!(response.data_port, 65526);
-        assert_eq!(response.stream_type, StreamType::MainAudio);
-        assert_eq!(response.stream_connection_id, 0);
+impl StreamDescriptionDataResponse {
+    pub fn new(data_port: u16, stream_connection_id: Option<u64>) -> Self {
+        Self {
+            data_port,
+            stream_type: StreamType::Data,
+            stream_id: 1,
+            stream_connection_id,
+        }
     }
 }

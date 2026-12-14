@@ -14,6 +14,7 @@ use crate::{
     audio::{AudioPlayerBox, AudioRecorderBox, AudioStreamBasicDescription},
     carplay_rx::sink::AirPlayServerShared,
     clock::MediaClockBox,
+    common::AirPlayBonjourEntry,
     modes::{AirPlayModeState, AppState, ChangeModes, Resource, ResourceConstraint, ResourceID, ResourceTransferPriority},
     msg::{AudioFormat, AudioType, Command, ControllerFeature, HidDevice, InfoMessageResponse, StreamType},
     rtp::RtpReceiverError,
@@ -200,10 +201,18 @@ pub trait AirPlayReceiverSink: AsyncShutdownDyn + EventReconcilerDyn<Error = Rts
         Ok(RtspResponse::new(None, HttpStatus::Ok))
     }
 
+    /// Apply the same product capabilities to the initial Bonjour advertisement.
+    fn configure_bonjour(&self, _entry: &mut AirPlayBonjourEntry) {}
+
     /// Perform final overrides on the `Info` message.
     ///
     /// Important keys: `bluetooth_ids`, `model`, `manufacturer`, `hardware_revision`, `firmware_revision`, `audio_latencies`.
     async fn on_info(&mut self, info: &mut InfoMessageResponse) {}
+
+    /// The sink can select its local PCM handoff delay; the default preserves peer latency.
+    fn audio_startup_latency(&self, _stream: StreamType, _audio: AudioType, _duplex: bool, peer_latency: Duration) -> Duration {
+        peer_latency
+    }
 
     /// Open audio sink for PCM-decoded audio (for example, ALSA).
     ///

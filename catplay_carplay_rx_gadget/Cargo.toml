@@ -10,9 +10,9 @@ catplay_iap2_usb_gadget = { path = "../usb/catplay_iap2_usb_gadget", optional = 
 catplay_iap2_client = { path = "../async/catplay_iap2_client" }
 catplay_iap2_bt = { path = "../bluetooth/catplay_iap2_bt" }
 catplay_util = { path = "../core/catplay_util" }
-catplay_hap = { path = "../core/catplay_hap" }
+catplay_hap = { path = "../core/catplay_hap", default-features = false }
 catplay_bonjour = { path = "../core/catplay_bonjour" }
-catplay_carplay = { path = "../carplay/catplay_carplay" }
+catplay_carplay = { path = "../carplay/catplay_carplay", default-features = false }
 catplay_csm = { path = "../core/catplay_csm" }
 catplay_mfi = { path = "../core/catplay_mfi" }
 
@@ -26,5 +26,6 @@ thiserror = "2.0.17"
 
 [features]
 # The usb-gadget dependency is not available on riscv32.
-default = []
+default = ["upstream-defaults"]
+upstream-defaults = ["catplay_hap/default", "catplay_carplay/default"]
 usb = ["dep:catplay_iap2_usb_gadget"]

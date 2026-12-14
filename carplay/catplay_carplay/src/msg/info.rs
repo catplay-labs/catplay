@@ -29,7 +29,7 @@ plist_struct! {
     pub struct InfoMessageResponse {
         pub audio_formats: Vec<AudioFormatStruct>,
         pub audio_latencies: Vec<AudioLatency>,
-        #[serde(rename = "bluetoothIDs", default)]
+        #[serde(rename = "bluetoothIDs", default, skip_serializing_if = "Vec::is_empty")]
         pub bluetooth_ids: Vec<String>,
         #[serde(rename = "deviceID")]
         pub device_id: String,
