@@ -30,6 +30,7 @@ fn state(path: PathBuf) -> (Arc<WebState>, mpsc::Receiver<DiagnosticAction>, Arc
     let count = erased.clone();
     (
         Arc::new(WebState {
+            next_call: watch::Sender::new(TelephonyMode::default()),
             applied_config: Config::default(),
             config: Arc::new(RwLock::new(Config::default())),
             config_path: path,
@@ -277,11 +278,34 @@ async fn debug_is_ram_only_config_is_atomic_and_invalid_mutations_leave_state_un
 }
 
 #[tokio::test]
+async fn only_saved_call_modes_are_published_without_restarting() {
+    let dir = TempDir::new();
+    let (server, _, _) = state(dir.0.join("config.toml"));
+    let mut desired = serde_json::to_value(Config::default()).unwrap();
+    for mode in [TelephonyMode::DuplexCh3Ch5, TelephonyMode::DownlinkOnly, TelephonyMode::Auto] {
+        desired["telephony_mode"] = json!(mode);
+        let response = exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await;
+        assert_eq!(status(&response), 200);
+        assert_eq!(value(&response)["requires_restart"], false);
+        assert_eq!(value(&response)["live_fields"], json!(["telephony_mode"]));
+        assert_eq!(*server.next_call.borrow(), mode);
+        assert_eq!(server.applied_config.telephony_mode, TelephonyMode::Auto);
+    }
+    desired["telephony_mode"] = json!("muted");
+    desired["ch4_sample_rate"] = json!(0);
+    assert_eq!(
+        status(&exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await),
+        400
+    );
+    assert_eq!(*server.next_call.borrow(), TelephonyMode::Auto);
+}
+
+#[tokio::test]
 async fn siri_channel_is_saved_independently_and_applied_only_after_reload() {
     let dir = TempDir::new();
     let path = dir.0.join("config.toml");
     let (mut server, _, _) = state(path.clone());
-    for (active, next) in [("ch5", "ch4"), ("ch4", "ch5")] {
+    for (active, next) in [("ch5", "ch4"), ("ch4", "ch5_duplex"), ("ch5_duplex", "ch5")] {
         let get = request("GET", "/carlife/api/config", None);
         let get_status = request("GET", "/carlife/api/status", None);
         let mut desired = value(&exchange(server.clone(), get.clone()).await);

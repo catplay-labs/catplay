@@ -47,6 +47,7 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
     let web_path = socket.clone();
     let web_stop = stop.clone();
     let web_state = Arc::new(crate::web::WebState {
+        next_call: link.0.next_call.clone(),
         applied_config: link.config().clone(),
         config: Arc::new(std::sync::RwLock::new(link.config().clone())),
         config_path: socket.with_extension("toml"),

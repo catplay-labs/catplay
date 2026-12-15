@@ -47,8 +47,8 @@ cargo build --locked -p catplay_c2a
 | 配置项 | 作用 |
 | --- | --- |
 | `carlife_transport` | 默认为 `"usb"`。与电脑端通过 TCP 联调时，选择 `"tcp_listen"`。应用在 `carlife_tcp_bind`（默认 `127.0.0.1`）上监听七个通道端口，传输时不使用 AOA 外层封装。 |
-| `telephony_mode` | `"downlink_only"` 只在 CH4 播放通话声音。`"duplex_ch3_ch5"` 和 `"duplex_ch4_ch5"` 分别在 CH3 和 CH4 播放，均从 CH5 采集麦克风音频。`"muted"` 关闭通话音频。 |
-| `siri_reply_channel` | Siri 从 CH5 接收语音，默认通过 `"ch5"` 回复，也可以选 `"ch4"`。 |
+| `telephony_mode` | 默认 `"auto"`（实车未验证）按车机配置自动选择模式，当前通用与本田 `20772104` 配置均为 `"downlink_only"`。已有显式值保留：`"downlink_only"` 只在 CH4 播放通话声音；`"duplex_ch3_ch5"` 和 `"duplex_ch4_ch5"` 分别在 CH3 和 CH4 播放，并均从 CH5 采集麦克风音频；`"duplex_ch5"` 在 CH5 VR 播放，并同时从 CH5 MIC 收音（实车未验证）；`"muted"` 关闭通话音频。保存通话模式后在下次通话生效，通话中保持固定；Siri 与其他设置仍按原要求重启生效。网页控制台会显示实际生效的通话模式及其自动/手动来源。 |
+| `siri_reply_channel` | 默认 `"ch5"` 先用 CH5 MIC 收音，再用 CH5 VR 回复。`"ch4"` 先用 CH5 MIC 收音，再用 CH4 TTS 回复。`"ch5_duplex"` 在 CH5 VR 回复时可继续 CH5 MIC 收音，需手机请求录音且车机支持（实车未验证）。 |
 | `playback.max_video_fps` | 每秒 15–30 帧，默认 30 帧。 |
 
 ### 网页控制台
@@ -92,7 +92,7 @@ node --test Carlife/system-web/tests/frontend/console.test.cjs
 
 ## 来源与署名
 
-- [本 fork](https://github.com/kuailezhiyuan/catplay) 基于 [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb)。[应用依赖清单](app/Cargo.toml)将 [OpenLife 固定在 `1dbe6a2`](https://github.com/kuailezhiyuan/openlife-rs/commit/1dbe6a2d36ae51b300a1896abe36e8ae891b4285)，用于 CarLife 会话、车型适配、USB 和 TCP 传输。
+- [本 fork](https://github.com/kuailezhiyuan/catplay) 基于 [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb)。[应用依赖清单](app/Cargo.toml)将 [OpenLife 固定在 `b186f17`](https://github.com/kuailezhiyuan/openlife-rs/commit/b186f17804099951df349223c08ac27b5bb98598)，用于 CarLife 会话、车型适配、USB 和 TCP 传输。
 - 早期引入及改编的代码见[署名说明](provenance/NOTICE)、[历史来源版本](provenance/source-revisions.json)和[协议参考资料](provenance/protocol-upstreams.json)。
 - [RCS 和 CSM 署名说明](carplay-rcs/NOTICE.md)列出了 DiPlay 和 xcertplay 的贡献。[连接画面字体说明](app/assets/NOTICE)记录了 Noto Sans CJK SC 子集的来源和[许可证](app/assets/OFL.txt)。
 

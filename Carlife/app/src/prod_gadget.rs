@@ -126,7 +126,7 @@ pub async fn run(
         wifi_channel: wireless.channel,
         ..initial
     });
-    diagnostics.set_status("configuration", serde_json::json!({"network_requires_system_apply": desired.network_requires_system_apply(&config),"requires_restart":false,"applied_network":{"ssid":config.ssid,"iface":config.iface,"wifi_channel":config.wifi_channel},"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":[]}));
+    diagnostics.set_status("configuration", serde_json::json!({"network_requires_system_apply": desired.network_requires_system_apply(&config),"requires_restart":false,"applied_network":{"ssid":config.ssid,"iface":config.iface,"wifi_channel":config.wifi_channel},"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":["telephony_mode"]}));
     let link = CarManager::with_renderer((*config).clone(), renderer);
     let shared = AirPlayServerShared::new();
     let control = link.control(monitor.clone());
@@ -159,6 +159,7 @@ pub async fn run(
     let (shutdown, shutdown_rx) = watch::channel(false);
     let (actions, action_rx) = mpsc::channel(4);
     let state = Arc::new(WebState {
+        next_call: link.0.next_call.clone(),
         applied_config: (*config).clone(),
         config: Arc::new(RwLock::new(desired)),
         config_path: config_path.clone(),

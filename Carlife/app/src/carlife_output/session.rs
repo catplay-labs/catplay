@@ -1,8 +1,9 @@
 //! One set of OpenLife ports per head unit connection.
+use crate::config::TelephonyMode;
 use crate::{AppResult, diagnostics::capture::Observed, monitor::Monitor, proxy_rpc::car_manager::CarManager};
 use catplay_carplay::carplay_rx::sink::AirPlayServerShared;
 use openlife_md::{
-    Command, PanelInput, Ports, SessionBehavior, SessionHandle, SessionState, Subscriptions,
+    CallMode, CallSelection, Command, PanelInput, Ports, SessionBehavior, SessionHandle, SessionState, Subscriptions,
     channels::ChannelEntry,
     link::{self, Delegate},
     machine::{Machine, ScreenOverride, Size},
@@ -14,6 +15,31 @@ use openlife_profiles::ProfileBehavior;
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering};
 use std::{future::Future, io, pin::Pin};
+
+impl CarManager {
+    // Read once at Start. Saving a route never renegotiates the live call.
+    pub(crate) fn call_mode(&self) -> Option<CallMode> {
+        match *self.0.next_call.borrow() {
+            TelephonyMode::Auto => None,
+            TelephonyMode::DownlinkOnly => Some(CallMode::DownlinkOnly),
+            TelephonyMode::DuplexCh3Ch5 => Some(CallMode::MediaMic),
+            TelephonyMode::DuplexCh4Ch5 => Some(CallMode::TtsMic),
+            TelephonyMode::DuplexCh5 => Some(CallMode::VrDuplex),
+            TelephonyMode::Muted => Some(CallMode::Muted),
+        }
+    }
+}
+
+fn selected_route(selection: CallSelection) -> serde_json::Value {
+    let mode = match selection.mode {
+        CallMode::DownlinkOnly => TelephonyMode::DownlinkOnly,
+        CallMode::MediaMic => TelephonyMode::DuplexCh3Ch5,
+        CallMode::TtsMic => TelephonyMode::DuplexCh4Ch5,
+        CallMode::VrDuplex => TelephonyMode::DuplexCh5,
+        CallMode::Muted => TelephonyMode::Muted,
+    };
+    json!({"mode":mode,"overridden":selection.overridden})
+}
 
 #[derive(Clone)]
 pub(crate) struct Host {
@@ -56,6 +82,12 @@ impl Delegate for Host {
         self.link
             .audio_state(state.microphone_active, state.prompt_active);
     }
+    fn call_changed(&self, selection: Option<CallSelection>) {
+        self.link.call_changed(selection);
+        self.monitor
+            .diagnostics()
+            .set_status("call", json!(selection.map(selected_route)));
+    }
     fn voice_released(&self) {
         self.link.voice_released();
     }
@@ -71,6 +103,11 @@ impl Delegate for Host {
         self.link.arbiter().wake();
         if up {
             self.link.restore_metadata();
+        } else {
+            self.monitor
+                .diagnostics()
+                .set_status("call", serde_json::Value::Null);
+            self.link.reset_session();
         }
         self.monitor
             .emit(json!({"event":"carlife_session","up":up}));

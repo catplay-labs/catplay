@@ -104,6 +104,11 @@
   const doc = root.document, byId = id => doc.getElementById(id), page = doc.body.dataset.page;
   let system = null, systemOnline = false, systemBusy = false, appOnline = false, appBusy = false, huReady = false, config = null, collection = null, diagOnline = false, diagBusy = false, lastLive = null;
   const absent = '未提供';
+  const callLabel = {
+    auto:'自动（跟随车机）', duplex_ch5:'CH5 VR 全双工', duplex_ch3_ch5:'CH3 MEDIA + CH5 MIC',
+    duplex_ch4_ch5:'CH4 TTS + CH5 MIC', downlink_only:'CH4 TTS 仅下行', muted:'静音'
+  };
+  const siriLabel = {ch5:'CH5 VR 半双工',ch4:'CH5 → CH4 TTS 半双工',ch5_duplex:'CH5 VR 全双工'};
   const show = (id, value) => { const node = byId(id); if (node) node.textContent = value == null ? absent : String(value); };
   const json = value => value == null ? '尚无数据' : JSON.stringify(value, null, 2);
   const bool = value => value == null ? absent : value ? '是' : '否';
@@ -120,7 +125,10 @@
     }
     updateDisabled(doc.querySelectorAll('[data-app]'), {available: appOnline, busy: appBusy || systemBusy, hardware: huReady, config: config !== null});
     if (byId('config-fields')) byId('config-fields').disabled = !appOnline || appBusy || systemBusy || !config;
-    if (!appOnline) show('siri-applied', '无法确认');
+    if (!appOnline) {
+      show('siri-applied', '无法确认');
+      show('call-active', '无法确认');
+    }
     for (const button of doc.querySelectorAll('[data-collection]')) button.disabled = !diagOnline || diagBusy || (button.dataset.collection === 'stop' ? !collection?.active : Boolean(collection?.active));
     if (byId('mark')) byId('mark').disabled = !diagOnline || diagBusy;
   }
@@ -219,7 +227,9 @@
     for (const [id,data] of [['keys',sections.hid],['touch',value.touch],['rings',value.rings],['carlife-raw',value]]) show(id,json(data));
     show('app-logs', value.log_tail ?? '没有可用日志'); show('protocol', value.protocol_tail ?? '详细协议缓存未开启或没有记录');
     if (live) {
-      show('siri-applied', sections.configuration?.applied_siri_reply_channel?.toUpperCase());
+      const call = sections.call;
+      show('call-active', call ? `${callLabel[call.mode]}（${call.overridden ? '手动' : '自动'}）` : '未在通话');
+      show('siri-applied', siriLabel[sections.configuration?.applied_siri_reply_channel]);
       lastLive = now(); show('carlife-updated', `最后更新：${lastLive} · 本页成功读取时间`);
     }
     else show('carlife-updated', `陈旧快照 · 快照所属启动后 ${snapshot.updated_monotonic_ms == null ? '未知' : (snapshot.updated_monotonic_ms / 1000).toFixed(1)} 秒保存 · 不是实时状态`);
@@ -249,19 +259,35 @@
     for (const direction of ['input','output']) { const input = doc.createElement('input'); Object.assign(input,{type:'number',min:'0',max:'2000',required:true}); input.dataset.path = `audio_latencies_ms.${role}.${direction}`; input.setAttribute('aria-label', `${label}${direction === 'input' ? '输入' : '输出'}延迟毫秒`); byId('latencies').append(input); }
   }
   function showSavedConfig(value) {
-    show('siri-saved', value.siri_reply_channel.toUpperCase());
+    show('call-saved', callLabel[value.telephony_mode]);
+    show('siri-saved', siriLabel[value.siri_reply_channel]);
     show('persist-dir', value.persist_dir);
     config = value;
   }
   const fields = Object.fromEntries(Array.from(doc.querySelectorAll('[data-path]'), input => [input.dataset.path, input]));
-  function updateStartLimits() {
+  const siriHelp = {
+    ch5:'先用 CH5 MIC 收音，再用 CH5 VR 回复。这是默认模式。',
+    ch4:'先用 CH5 MIC 收音，收音结束后切到 CH4 TTS 回复。',
+    ch5_duplex:'CH5 VR 回复时可同时用 CH5 MIC 收音，需手机请求录音且车机支持。'
+  };
+  const callHelp = {
+    auto:'按车机配置选择。当前通用和本田 20772104 配置都使用 CH4 TTS 仅下行。',
+    duplex_ch5:'CH5 VR 下行播放，CH5 MIC 收音上行。需车机支持全双工。',
+    duplex_ch3_ch5:'CH3 MEDIA 下行播放，CH5 MIC 收音上行。',
+    duplex_ch4_ch5:'CH4 TTS 下行播放，CH5 MIC 收音上行。',
+    downlink_only:'仅用 CH4 TTS 播放通话声音，不使用车机麦克风。',
+    muted:'不通过 CarLife 播放通话声音或收音。'
+  };
+  function updateAudioFields() {
+    show('siri-help', siriHelp[fields.siri_reply_channel.value]);
+    show('telephony-help', callHelp[fields.telephony_mode.value]);
     const media = fields.telephony_mode.value === 'duplex_ch3_ch5';
     const voice = fields['playback.voice_buffer_ms'].value;
     fields['playback.nav_start_ms'].max = voice;
     fields['playback.speech_start_ms'].max = voice;
     fields['playback.telephony_start_ms'].max = media ? fields['playback.media_start_ms'].max : voice;
   }
-  if (byId('config-form')) byId('config-form').addEventListener('input',updateStartLimits);
+  if (byId('config-form')) byId('config-form').addEventListener('input',updateAudioFields);
   async function loadConfig() {
     try {
       const value = (await request('/carlife/api/config')).data;
@@ -270,7 +296,7 @@
         if (field == null) throw new Error(`配置缺少字段：${input.dataset.path}`);
         input.value = field;
       }
-      updateStartLimits();
+      updateAudioFields();
       showSavedConfig(value);
       show('config-state', '已读取配置。');
     } catch (error) { config = null; report('读取 CarLife 配置失败', error); show('config-state',`配置不可用：${errorText(error)}`); }
@@ -284,8 +310,10 @@
     try {
       const result = await request('/carlife/api/config',replacement);
       if (result.status === 202) { notice('保存请求已受理，尚未确认完成。','warn'); return; }
+      const modeChanged = config.telephony_mode !== result.data.config.telephony_mode;
       showSavedConfig(result.data.config);
-      notice(result.data.requires_restart ? '配置已保存。请到系统管理页重启主程序，使参数生效。' : '配置已保存。');
+      const saved = modeChanged ? '配置已保存。通话模式从下次通话生效。' : '配置已保存。';
+      notice(saved + (result.data.requires_restart ? '请到系统管理页重启主程序，使其他参数生效。' : ''));
     }
     catch (error) { failure('保存配置失败',error); }
     finally { appBusy = false; gates(); }

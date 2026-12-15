@@ -21,9 +21,11 @@ pub enum CarLifeTransport {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TelephonyMode {
+    #[default]
+    Auto,
+    DuplexCh5,
     DuplexCh3Ch5,
     DuplexCh4Ch5,
-    #[default]
     DownlinkOnly,
     Muted,
 }
@@ -33,6 +35,7 @@ pub enum TelephonyMode {
 pub enum SiriReplyChannel {
     #[default]
     Ch5,
+    Ch5Duplex,
     Ch4,
 }
 
@@ -110,7 +113,11 @@ impl PlaybackConfig {
         const MAX_MEDIA_START_MS: u32 = 600;
         let max_telephony_start_ms = match telephony_mode {
             TelephonyMode::DuplexCh3Ch5 => MAX_MEDIA_START_MS,
-            TelephonyMode::DuplexCh4Ch5 | TelephonyMode::DownlinkOnly | TelephonyMode::Muted => self.voice_buffer_ms,
+            TelephonyMode::Auto
+            | TelephonyMode::DuplexCh5
+            | TelephonyMode::DuplexCh4Ch5
+            | TelephonyMode::DownlinkOnly
+            | TelephonyMode::Muted => self.voice_buffer_ms,
         };
         if self.media_start_ms > MAX_MEDIA_START_MS
             || self.nav_start_ms > self.voice_buffer_ms
@@ -234,13 +241,13 @@ impl Config {
     }
 
     pub fn restart_required_from(&self, applied: &Self) -> bool {
-        // Media workers use the applied startup snapshot, without a Web lock in
-        // their hot path. Saved settings become active at the next soft restart.
+        // Call routing is sampled at call start. Network settings belong to the system.
         let comparable = Self {
             ssid: self.ssid.clone(),
             password: self.password.clone(),
             iface: self.iface.clone(),
             wifi_channel: self.wifi_channel,
+            telephony_mode: self.telephony_mode,
             ..applied.clone()
         };
         self != &comparable

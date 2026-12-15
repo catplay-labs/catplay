@@ -29,6 +29,7 @@ pub(crate) struct Inner {
     pub(crate) handshake: Handshake,
     arbiter: AudioArbiter,
     config: Config,
+    pub(crate) next_call: watch::Sender<crate::config::TelephonyMode>,
     renderer: Option<crate::connection_ui::RenderFrame>,
     pub(crate) outlet: Arc<Outlet>,
     pub(super) sink: Arc<Sink>,
@@ -63,6 +64,7 @@ impl CarManager {
             stats: Default::default(),
             idr_requested: AtomicBool::new(false),
             renderer: None,
+            next_call: watch::Sender::new(config.telephony_mode),
             config,
             start: Instant::now(),
             ready: AtomicBool::new(false),
@@ -467,3 +469,7 @@ pub(crate) mod peer;
 #[cfg(test)]
 #[path = "../../tests/reconnect.rs"]
 mod reconnect_tests;
+
+#[cfg(test)]
+#[path = "../../tests/call_selection.rs"]
+mod call_selection_tests;

@@ -1,0 +1,66 @@
+use super::*;
+use crate::{
+    audio::{Role, audio_proxy::Player},
+    config::TelephonyMode,
+};
+use catplay_carplay::audio::{AudioPlayer, AudioPlayerEvent, AudioStreamBasicDescription, RingBuffer};
+use serde_json::{Value, json};
+
+async fn wait_for_route(link: &CarManager, peer: &peer::Peer, expected: Value) {
+    let status = || peer.monitor.diagnostics().status()["sections"]["call"].clone();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while status() != expected {
+            link.drive_audio().unwrap();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected {expected}, observed {}", status()));
+}
+
+#[tokio::test]
+async fn saving_a_route_only_changes_the_next_call_on_the_same_connection() {
+    use TelephonyMode::*;
+    let link = CarManager::new(Config::default());
+    let peer = peer::Peer::connect(&link).await;
+    link.record_phone(1);
+    let fmt = AudioStreamBasicDescription::fill_pcm(16000, 16, 16, 1, false);
+    let modes = [Auto, DuplexCh5, DuplexCh3Ch5, DuplexCh4Ch5, DownlinkOnly, Muted, Auto];
+    for (id, pair) in modes.windows(2).enumerate() {
+        let mut player = Player::new(link.clone(), 1, id as u64 + 1, Role::Telephony, fmt, peer.monitor.clone());
+        let (mut tx, rx) = RingBuffer::<i16>::spsc(4096);
+        player.init(rx, fmt).unwrap();
+        tx.write(&[42; 320]);
+        player.on_event(AudioPlayerEvent::Start);
+        let mode = if pair[0] == Auto { DownlinkOnly } else { pair[0] };
+        let expected = json!({"mode":mode, "overridden": pair[0] != Auto});
+        wait_for_route(&link, &peer, expected.clone()).await;
+        link.0.next_call.send_replace(pair[1]);
+        link.drive_audio().unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(peer.monitor.diagnostics().status()["sections"]["call"], expected);
+        player.on_event(AudioPlayerEvent::Stop);
+        wait_for_route(&link, &peer, Value::Null).await;
+    }
+}
+
+#[tokio::test]
+async fn disconnect_clears_live_selection_without_an_end_callback() {
+    let link = CarManager::new(Config::default());
+    let peer = peer::Peer::connect(&link).await;
+    link.record_phone(1);
+    let fmt = AudioStreamBasicDescription::fill_pcm(16000, 16, 16, 1, false);
+    let mut player = Player::new(link.clone(), 1, 1, Role::Telephony, fmt, peer.monitor.clone());
+    let (mut tx, rx) = RingBuffer::<i16>::spsc(4096);
+    player.init(rx, fmt).unwrap();
+    tx.write(&[42; 320]);
+    player.on_event(AudioPlayerEvent::Start);
+    wait_for_route(&link, &peer, json!({"mode":"downlink_only", "overridden":false})).await;
+    let monitor = peer.monitor.clone();
+    let handle = link.session().unwrap();
+    drop(peer);
+    tokio::time::timeout(Duration::from_secs(2), handle.closed())
+        .await
+        .unwrap();
+    assert!(monitor.diagnostics().status()["sections"]["call"].is_null());
+}

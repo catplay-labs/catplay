@@ -17,6 +17,15 @@ impl Hu {
     fn drive(&mut self) {
         self.link.drive_audio().unwrap();
     }
+    async fn call_done(&self) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while self.link.arbiter().voice().calls.busy() {
+                self.link.arbiter().changed().await;
+            }
+        })
+        .await
+        .expect("MD call_changed(None)");
+    }
     fn mode(&self, mode: SpeechMode) {
         self.link.speech_mode(
             1,
@@ -391,3 +400,6 @@ async fn reconnect_discards_prestart_pcm_only_once() {
     let packet = hu.peer.expect(id::MEDIA_DATA).await;
     assert_eq!(&packet.body[12..], 33i16.to_le_bytes().repeat(2042));
 }
+
+#[path = "duplex_ch5.rs"]
+mod duplex_ch5;

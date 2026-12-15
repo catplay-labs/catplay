@@ -22,7 +22,7 @@ fn defaults_example_and_latency_units_match_contract() {
     assert_eq!(config.ssid, "P2L-ly2872");
     assert_eq!(config.mic_after_tips_ms, 0);
     assert_eq!(config.ch4_sample_rate, 16000);
-    assert_eq!(config.telephony_mode, TelephonyMode::DownlinkOnly);
+    assert_eq!(config.telephony_mode, TelephonyMode::Auto);
     assert_eq!(config.siri_reply_channel, SiriReplyChannel::Ch5);
     assert_eq!(serde_json::to_value(&config).unwrap().get("debug_mode"), None);
     let example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
@@ -39,7 +39,11 @@ fn legacy_config_defaults_to_ch5_and_only_explicit_channels_roundtrip() {
     fs::write(&path, "telephony_mode = 'muted'\nnav_hangover_ms = 123\n").unwrap();
     let legacy = Config::load(&path, false).unwrap();
     assert_eq!(legacy.siri_reply_channel, SiriReplyChannel::Ch5);
-    for (name, channel) in [("ch4", SiriReplyChannel::Ch4), ("ch5", SiriReplyChannel::Ch5)] {
+    for (name, channel) in [
+        ("ch4", SiriReplyChannel::Ch4),
+        ("ch5", SiriReplyChannel::Ch5),
+        ("ch5_duplex", SiriReplyChannel::Ch5Duplex),
+    ] {
         let config = Config {
             siri_reply_channel: channel,
             ..legacy.clone()
@@ -48,7 +52,7 @@ fn legacy_config_defaults_to_ch5_and_only_explicit_channels_roundtrip() {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains(&format!("siri_reply_channel = \"{name}\"")));
         assert!(Config::load(&path, false).unwrap() == config);
-        assert_eq!(config.restart_required_from(&legacy), channel == SiriReplyChannel::Ch4);
+        assert_eq!(config.restart_required_from(&legacy), channel != SiriReplyChannel::Ch5);
         assert!(!config.network_requires_system_apply(&legacy));
     }
     fs::remove_dir_all(dir).unwrap();
@@ -191,6 +195,8 @@ fn telephony_start_limit_depends_on_the_output_channel() {
         config.playback.voice_buffer_ms = voice;
         for (mode, limit) in [
             (TelephonyMode::DuplexCh3Ch5, 600),
+            (TelephonyMode::Auto, voice),
+            (TelephonyMode::DuplexCh5, voice),
             (TelephonyMode::DuplexCh4Ch5, voice),
             (TelephonyMode::DownlinkOnly, voice),
             (TelephonyMode::Muted, voice),
@@ -219,7 +225,7 @@ fn microphone_capacity_must_hold_a_whole_legal_ch5_packet() {
 }
 
 #[test]
-fn carlife_transport_and_media_policy_are_applied_on_restart() {
+fn transport_needs_restart_but_call_modes_apply_to_the_next_call() {
     let applied = Config::default();
     assert_eq!(applied.carlife_transport, CarLifeTransport::Usb);
     let mut changed = applied.clone();
@@ -229,6 +235,10 @@ fn carlife_transport_and_media_policy_are_applied_on_restart() {
     assert!(toml::from_str::<Config>(&text).unwrap() == changed);
     assert!(changed.restart_required_from(&applied));
     for (value, mode) in [
+        ("auto", TelephonyMode::Auto),
+        ("downlink_only", TelephonyMode::DownlinkOnly),
+        ("muted", TelephonyMode::Muted),
+        ("duplex_ch5", TelephonyMode::DuplexCh5),
         ("duplex_ch4_ch5", TelephonyMode::DuplexCh4Ch5),
         ("duplex_ch3_ch5", TelephonyMode::DuplexCh3Ch5),
     ] {
@@ -236,7 +246,7 @@ fn carlife_transport_and_media_policy_are_applied_on_restart() {
         assert_eq!(changed.telephony_mode, mode);
         assert_eq!(serde_json::to_value(&changed).unwrap()["telephony_mode"], value);
         assert_eq!(changed.siri_reply_channel, SiriReplyChannel::Ch5);
-        assert!(changed.restart_required_from(&applied));
+        assert!(!changed.restart_required_from(&applied));
     }
 }
 
@@ -276,6 +286,6 @@ fn network_requests_require_system_apply_and_do_not_claim_app_restart() {
     assert!(desired.network_requires_system_apply(&applied));
     assert!(!desired.restart_required_from(&applied));
     assert!(!desired.network_requires_system_apply(&desired));
-    desired.telephony_mode = TelephonyMode::Muted;
+    desired.siri_reply_channel = SiriReplyChannel::Ch4;
     assert!(desired.restart_required_from(&applied));
 }

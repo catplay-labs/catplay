@@ -2,12 +2,18 @@
 use super::Role;
 use crate::{AppResult, proxy_rpc::car_manager::CarManager};
 use lycarplay_carlife_audio::{Packet, PcmError, PcmFormat, PcmReport, PcmWriter, Role as PcmRole};
-use openlife_md::{AssistantCommand, HostCommand, Media as Music, Navi};
+use openlife_md::{AssistantCommand, AudioCommand, HostCommand, Media as Music, Navi};
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 
 impl CarManager {
     pub(crate) fn pcm_writer(&self, role: PcmRole, input: PcmFormat) -> Result<PcmWriter, PcmError> {
+        self.framed_writer(role, input, false)
+    }
+    pub(super) fn duplex_writer(&self, input: PcmFormat) -> Result<PcmWriter, PcmError> {
+        self.framed_writer(PcmRole::Vr, input, true)
+    }
+    fn framed_writer(&self, role: PcmRole, input: PcmFormat, duplex: bool) -> Result<PcmWriter, PcmError> {
         let sink = self.sink().clone();
         let session = self.session();
         PcmWriter::new(
@@ -26,7 +32,11 @@ impl CarManager {
                     (PcmRole::Voice, Packet::Data { timestamp_ms, data }) => sink.navi(Navi::Pcm { timestamp_ms, data }),
                     (PcmRole::Voice, Packet::Ended { .. }) => sink.navi(Navi::Ended),
                     (PcmRole::Vr, Packet::Data { timestamp_ms, data }) => {
-                        let cmd = HostCommand::Assistant(AssistantCommand::Data { timestamp_ms, data });
+                        let cmd = if duplex {
+                            HostCommand::Audio(AudioCommand::VrData { timestamp_ms, data })
+                        } else {
+                            HostCommand::Assistant(AssistantCommand::Data { timestamp_ms, data })
+                        };
                         session
                             .as_ref()
                             .expect("VR requires a session")
@@ -41,7 +51,7 @@ impl CarManager {
                                 )
                             })?;
                     }
-                    // The speech state machine controls the two direction changes.
+                    // The arbiter owns VR_INIT and VR_STOP, including cancellation.
                     (PcmRole::Vr, _) => {}
                 }
                 Ok(())
@@ -77,9 +87,9 @@ impl CarManager {
         }
         Ok(())
     }
-    pub(super) fn finish_pcm(&self, mut writer: PcmWriter, role: Role) -> AppResult<()> {
+    pub(super) fn finish_pcm(&self, mut writer: PcmWriter, role: Role) -> AppResult<bool> {
         self.pad_split_frame(&mut writer, role)?;
         self.account(role, writer.finish()?);
-        Ok(())
+        Ok(writer.stats().accepted_packets != 0)
     }
 }
