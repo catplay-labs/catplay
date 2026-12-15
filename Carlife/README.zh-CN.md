@@ -59,7 +59,7 @@ cargo build --locked -p catplay_c2a
 - `/carlife/` 提供会话状态、参数设置和硬件测试。主程序从系统生成的 CatPlay 配置中读取实际网络参数。`network_requires_system_apply` 为真时，保存的参数与系统配置有差异。单独重启主程序不会改变热点设置。
 - `/system/diagnostics/` 提供日志和诊断包下载。主程序停止后仍可使用。请在断电前导出内存中的日志。
 
-在 `/carlife/` 的「真实硬件测试」中，停车后暂停音乐、调低音量。测试时持续讲话，听 3 秒的 1 kHz 提示音。「释放 VR」收到 CH5 麦克风数据后只释放 VR，不发关麦指令，再用 CH4 播放。「先发 CH4」发送约 1 秒音频后开麦。「CH3 媒体」同时用 CH3 播放、CH5 收音。包数、字节数和 RMS 只反映麦克风输入，扬声器是否出声请以试听为准。这三项测试尚未实车验证。
+在 `/carlife/` 的「真实硬件测试」中，停车后暂停音乐、调低音量。测试时持续讲话，听 3 秒的 1 kHz 提示音。「CH3 媒体」同时用 CH3 播放、CH5 收音。包数、字节数和 RMS 只反映麦克风输入，扬声器是否出声请以试听为准。该测试尚未实车验证。
 
 ## 测试
 
@@ -94,7 +94,7 @@ node --test Carlife/system-web/tests/frontend/console.test.cjs
 
 ## 来源与署名
 
-- [本 fork](https://github.com/kuailezhiyuan/catplay) 基于 [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb)。[应用依赖清单](app/Cargo.toml)将 [OpenLife 固定在 `b186f17`](https://github.com/kuailezhiyuan/openlife-rs/commit/b186f17804099951df349223c08ac27b5bb98598)，用于 CarLife 会话、车型适配、USB 和 TCP 传输。
+- [本 fork](https://github.com/kuailezhiyuan/catplay) 基于 [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb)。[应用依赖清单](app/Cargo.toml)将 [OpenLife 固定在 `4be5561`](https://github.com/kuailezhiyuan/openlife-rs/commit/4be55611bf54f2d1ad7f1aba6efc5c24e959e858)，用于 CarLife 会话、车型适配、USB 和 TCP 传输。
 - 早期引入及改编的代码见[署名说明](provenance/NOTICE)、[历史来源版本](provenance/source-revisions.json)和[协议参考资料](provenance/protocol-upstreams.json)。
 - [RCS 和 CSM 署名说明](carplay-rcs/NOTICE.md)列出了 DiPlay 和 xcertplay 的贡献。[连接画面字体说明](app/assets/NOTICE)记录了 Noto Sans CJK SC 子集的来源和[许可证](app/assets/OFL.txt)。
 

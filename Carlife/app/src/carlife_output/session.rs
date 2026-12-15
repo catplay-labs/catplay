@@ -1,9 +1,9 @@
 //! One set of OpenLife ports per head unit connection.
-use crate::config::TelephonyMode;
+use crate::config::{SiriReplyChannel, TelephonyMode};
 use crate::{AppResult, diagnostics::capture::Observed, monitor::Monitor, proxy_rpc::car_manager::CarManager};
 use catplay_carplay::carplay_rx::sink::AirPlayServerShared;
 use openlife_md::{
-    CallMode, CallSelection, Command, PanelInput, Ports, SessionBehavior, SessionHandle, SessionState, Subscriptions,
+    AssistantMode, CallMode, Command, PanelInput, Ports, SessionBehavior, SessionHandle, SessionState, Subscriptions,
     channels::ChannelEntry,
     link::{self, Delegate},
     machine::{Machine, ScreenOverride, Size},
@@ -17,7 +17,7 @@ use std::sync::{Arc, atomic::Ordering};
 use std::{future::Future, io, pin::Pin};
 
 impl CarManager {
-    // Read once at Start. Saving a route never renegotiates the live call.
+    // Snapshot at the first phone input. Saving a route never renegotiates the live call.
     pub(crate) fn call_mode(&self) -> Option<CallMode> {
         match *self.0.next_call.borrow() {
             TelephonyMode::Auto => None,
@@ -30,15 +30,15 @@ impl CarManager {
     }
 }
 
-fn selected_route(selection: CallSelection) -> serde_json::Value {
-    let mode = match selection.mode {
+fn selected_route(selection: CallMode, overridden: bool) -> serde_json::Value {
+    let mode = match selection {
         CallMode::DownlinkOnly => TelephonyMode::DownlinkOnly,
         CallMode::MediaMic => TelephonyMode::DuplexCh3Ch5,
         CallMode::TtsMic => TelephonyMode::DuplexCh4Ch5,
         CallMode::VrDuplex => TelephonyMode::DuplexCh5,
         CallMode::Muted => TelephonyMode::Muted,
     };
-    json!({"mode":mode,"overridden":selection.overridden})
+    json!({"mode":mode,"overridden":overridden})
 }
 
 #[derive(Clone)]
@@ -65,10 +65,28 @@ impl Delegate for Host {
         }
     }
     fn behavior(&self) -> Box<dyn SessionBehavior> {
-        Box::new(ProfileBehavior::new(Subscriptions {
-            navigation: true,
-            media: true,
-        }))
+        let link = self.link.clone();
+        Box::new(
+            ProfileBehavior::new(Subscriptions {
+                navigation: true,
+                media: true,
+            })
+            .with_audio_config(move |audio| {
+                audio.assistant = match link.config().siri_reply_channel {
+                    SiriReplyChannel::Ch5 => AssistantMode::VrHalfDuplex,
+                    SiriReplyChannel::Ch4 => AssistantMode::TtsHalfDuplex,
+                    SiriReplyChannel::Ch5Duplex => AssistantMode::VrFullDuplex,
+                };
+                if let Some(mode) = link.admitted_call_mode() {
+                    audio.call = mode;
+                }
+            }),
+        )
+    }
+    fn assistant_changed(&self, state: Option<openlife_md::AssistantState>) {
+        if state.is_none() {
+            self.link.assistant_released();
+        }
     }
     fn state_changed(&self, state: SessionState) {
         let inner = &self.link.0;
@@ -82,15 +100,15 @@ impl Delegate for Host {
         self.link
             .audio_state(state.microphone_active, state.prompt_active);
     }
-    fn call_changed(&self, selection: Option<CallSelection>) {
+    fn call_changed(&self, selection: Option<CallMode>) {
         let diagnostic = self.link.probe_running();
-        self.link.call_changed(selection);
+        let overridden = self.link.call_changed(selection);
         if diagnostic {
             return;
         }
         self.monitor
             .diagnostics()
-            .set_status("call", json!(selection.map(selected_route)));
+            .set_status("call", json!(selection.map(|mode| selected_route(mode, overridden))));
     }
     fn voice_released(&self) {
         self.link.voice_released();

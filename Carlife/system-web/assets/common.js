@@ -339,37 +339,28 @@
     } finally { appBusy = false; gates(); }
   });
   const probePath = '/carlife/api/diag/ch4_ch5_duplex';
-  const phaseLabels = {
-    release_vr: {before_vr_idle:'释放 VR 前', after_vr_idle:'释放 VR 后'},
-    tts_first: {before_mic:'开麦前', after_mic:'开麦后'},
-    media_mic: {media_mic:'CH3 媒体与 CH5 收音'}
-  };
   function probeSummary(mode, data) {
-    const labels = phaseLabels[mode];
     const count = n => Number.isSafeInteger(n) && n >= 0;
     if (data.mode !== mode || ![data.tone_hz,data.tone_ms,data.queued_packets,data.written_packets].every(count)
-        || !Array.isArray(data.phases) || data.phases.length !== Object.keys(labels).length) {
+        || !Array.isArray(data.phases) || data.phases.length !== 1) {
       throw new Error('测试结果缺少有效的测试音或阶段数据');
     }
-    const lines = [`${mode === 'media_mic' ? 'CH3' : 'CH4'} 测试音 ${data.tone_hz} Hz · ${data.tone_ms} ms`,
-      `已入队 ${data.queued_packets} 包，已写出 ${data.written_packets} 包。是否能听到请以车内试听为准。`];
-    for (const [phase,label] of Object.entries(labels)) {
-      const sample = data.phases.find(item => item.phase === phase);
-      if (!sample || ![sample.observation_ms,sample.ch5_packets,sample.ch5_bytes].every(count)) {
-        throw new Error(`${label}的 CH5 统计无效`);
-      }
-      const last = sample.last_pcm_ms;
-      if (last !== null && !count(last)) throw new Error(`${label}的末包时间无效`);
-      const rms = sample.ch5_rms_s16;
-      if (rms !== null && !(Number.isFinite(rms) && rms >= 0)) throw new Error(`${label}的 RMS 无效`);
-      const signal = !sample.ch5_packets ? '无包' : rms === null ? '无有效样本' : rms === 0 ? '样本全零' : '有非零样本';
-      const timing = last === null ? '—' : '距本阶段开始 ' + last + ' ms';
-      const level = rms === null ? '—' : Number(rms.toPrecision(5));
-      lines.push('', `${label} · 观察 ${sample.observation_ms} ms`,
-        `CH5 ${sample.ch5_packets} 包 / ${sample.ch5_bytes} 字节`,
-        `RMS ${level}（${signal}）`, `最后一包 PCM · ${timing}`);
+    const [sample] = data.phases;
+    if (sample?.phase !== mode || ![sample.observation_ms,sample.ch5_packets,sample.ch5_bytes].every(count)) {
+      throw new Error('CH5 统计无效');
     }
-    return lines.join('\n');
+    const last = sample.last_pcm_ms;
+    if (last !== null && !count(last)) throw new Error('CH5 末包时间无效');
+    const rms = sample.ch5_rms_s16;
+    if (rms !== null && !(Number.isFinite(rms) && rms >= 0)) throw new Error('CH5 RMS 无效');
+    const signal = !sample.ch5_packets ? '无包' : rms === null ? '无有效样本' : rms === 0 ? '样本全零' : '有非零样本';
+    const timing = last === null ? '—' : '距本阶段开始 ' + last + ' ms';
+    const level = rms === null ? '—' : Number(rms.toPrecision(5));
+    return [`CH3 测试音 ${data.tone_hz} Hz · ${data.tone_ms} ms`,
+      `已入队 ${data.queued_packets} 包，已写出 ${data.written_packets} 包。是否能听到请以车内试听为准。`,
+      '', `CH3 媒体与 CH5 收音 · 观察 ${sample.observation_ms} ms`,
+      `CH5 ${sample.ch5_packets} 包 / ${sample.ch5_bytes} 字节`,
+      `RMS ${level}（${signal}）`, `最后一包 PCM · ${timing}`].join('\n');
   }
   const stopProbe = byId('cancel-probe');
   let probeId, stopRequest;

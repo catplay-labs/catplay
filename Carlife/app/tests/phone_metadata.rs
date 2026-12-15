@@ -7,7 +7,7 @@ use catplay_csm::msg::*;
 use catplay_iap2_client::{CsmClient, CsmClientHandleRef, CsmRemote, CsmSessionBox, CsmSessionCallbacks, tokio::AsyncClient};
 use catplay_mfi::{MfiDevice, MfiResult};
 use catplay_util::AsyncShutdown;
-use openlife_md::{AudioCommand, NextTurn, Position, RouteId, Track, proto, service as id, subscription};
+use openlife_md::{AssistantCommand, NextTurn, Position, RouteId, Track, proto, service as id, subscription};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
@@ -454,10 +454,26 @@ fn leave_one_slot(link: &CarManager) {
 }
 
 fn fill_host_queue(link: &CarManager) {
-    leave_one_slot(link);
-    // MIC_RECORD_END marks the last slot on the wire.
-    link.send_command(HostCommand::Audio(AudioCommand::MicEnd))
+    for _ in 0..6 {
+        link.send_command(HostCommand::Navigation(HostNavigation::TurnPending(RouteId(0))))
+            .unwrap();
+    }
+    queue_marker(link);
+}
+
+fn queue_marker(link: &CarManager) {
+    link.send_command(HostCommand::Assistant(AssistantCommand::Start { microphone: true }))
         .unwrap();
+    link.send_command(HostCommand::Assistant(AssistantCommand::End))
+        .unwrap();
+}
+
+async fn expect_marker(peer: &mut Peer) {
+    peer.expect(id::MIC_RECORD_END).await;
+    assert_eq!(
+        peer.expect(id::MODULE_STATUS).await.body,
+        proto::module_status(proto::VR_MODULE, proto::MODULE_IDLE)
+    );
 }
 
 fn unsupported_turn() -> RouteGuidanceManeuverInformation {
@@ -492,12 +508,11 @@ async fn full_queue_retries_pending_hide_and_arrival_without_another_phone_updat
     };
     nav.respond(split.into(), handle.clone()).await.unwrap();
     link.drive_metadata().unwrap();
-    peer.expect(id::MIC_RECORD_END).await;
+    expect_marker(&mut peer).await;
     link.drive_metadata().unwrap();
     // Wait for the retried TurnPending to reach the profile before sending HU input.
-    link.send_command(HostCommand::Audio(AudioCommand::MicEnd))
-        .unwrap();
-    peer.expect(id::MIC_RECORD_END).await;
+    queue_marker(&link);
+    expect_marker(&mut peer).await;
     peer.send(id::HU_DATA_SUBSCRIBE_STOP, &turns()).await;
     assert_no_turn_replay(&mut peer).await;
 
@@ -507,7 +522,7 @@ async fn full_queue_retries_pending_hide_and_arrival_without_another_phone_updat
     nav.respond(unsupported_turn().into(), handle.clone())
         .await
         .unwrap();
-    peer.expect(id::MIC_RECORD_END).await;
+    expect_marker(&mut peer).await;
     link.drive_metadata().unwrap();
     expect_hide(&mut peer).await;
 
@@ -519,7 +534,7 @@ async fn full_queue_retries_pending_hide_and_arrival_without_another_phone_updat
         ..Default::default()
     };
     nav.respond(arrived.into(), handle).await.unwrap();
-    peer.expect(id::MIC_RECORD_END).await;
+    expect_marker(&mut peer).await;
     link.drive_metadata().unwrap();
     expect_hide(&mut peer).await;
     assert_eq!(
@@ -547,7 +562,7 @@ async fn full_queue_withdraws_the_old_phone_then_shows_only_the_latest_turn() {
         guide(&mut fresh, &handle, distance).await;
     }
     drop(old);
-    peer.expect(id::MIC_RECORD_END).await;
+    expect_marker(&mut peer).await;
     leave_one_slot(&link);
     link.drive_metadata().unwrap();
     expect_hide(&mut peer).await;
@@ -587,9 +602,8 @@ async fn reconnect_discards_an_unsent_hide_from_the_previous_session() {
 
     // Reconnect before the next tick. The new HU has no visible card to hide.
     let mut peer = Peer::connect(&link).await;
-    link.send_command(HostCommand::Audio(AudioCommand::MicEnd))
-        .unwrap();
-    peer.expect(id::MIC_RECORD_END).await;
+    queue_marker(&link);
+    expect_marker(&mut peer).await;
     assert_no_turn_replay(&mut peer).await;
     link.drive_metadata().unwrap();
     guide(&mut nav, &handle, 50).await;

@@ -1,21 +1,17 @@
 //! Translate the PCM crate's framed output into the corresponding OpenLife feed.
 use super::Role;
-use crate::{AppResult, proxy_rpc::car_manager::CarManager};
+use crate::{AppResult, config::SiriReplyChannel, proxy_rpc::car_manager::CarManager};
 use lycarplay_carlife_audio::{Packet, PcmError, PcmFormat, PcmReport, PcmWriter, Role as PcmRole};
-use openlife_md::{AssistantCommand, AudioCommand, HostCommand, Media as Music, Navi};
-use std::sync::atomic::Ordering;
+use openlife_md::{AssistantCommand, HostCommand, Media as Music, Navi};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, atomic::Ordering},
+};
 use tokio::sync::mpsc;
 
 impl CarManager {
     pub(crate) fn pcm_writer(&self, role: PcmRole, input: PcmFormat) -> Result<PcmWriter, PcmError> {
-        self.framed_writer(role, input, false)
-    }
-    pub(super) fn duplex_writer(&self, input: PcmFormat) -> Result<PcmWriter, PcmError> {
-        self.framed_writer(PcmRole::Vr, input, true)
-    }
-    fn framed_writer(&self, role: PcmRole, input: PcmFormat, duplex: bool) -> Result<PcmWriter, PcmError> {
         let sink = self.sink().clone();
-        let session = self.session();
         PcmWriter::new(
             move |packet| {
                 match (role, packet) {
@@ -31,28 +27,7 @@ impl CarManager {
                     }),
                     (PcmRole::Voice, Packet::Data { timestamp_ms, data }) => sink.navi(Navi::Pcm { timestamp_ms, data }),
                     (PcmRole::Voice, Packet::Ended { .. }) => sink.navi(Navi::Ended),
-                    (PcmRole::Vr, Packet::Data { timestamp_ms, data }) => {
-                        let cmd = if duplex {
-                            HostCommand::Audio(AudioCommand::VrData { timestamp_ms, data })
-                        } else {
-                            HostCommand::Assistant(AssistantCommand::Data { timestamp_ms, data })
-                        };
-                        session
-                            .as_ref()
-                            .expect("VR requires a session")
-                            .try_send(cmd)
-                            .map_err(|e| {
-                                std::io::Error::new(
-                                    match e {
-                                        mpsc::error::TrySendError::Full(_) => std::io::ErrorKind::WouldBlock,
-                                        _ => std::io::ErrorKind::BrokenPipe,
-                                    },
-                                    e,
-                                )
-                            })?;
-                    }
-                    // The arbiter owns VR_INIT and VR_STOP, including cancellation.
-                    (PcmRole::Vr, _) => {}
+                    (PcmRole::Vr, _) => unreachable!("assistant audio uses assistant_writer"),
                 }
                 Ok(())
             },
@@ -60,6 +35,29 @@ impl CarManager {
             input,
             self.config().ch4_sample_rate,
         )
+    }
+    pub(super) fn assistant_writer(&self, input: PcmFormat) -> Result<AssistantWriter, PcmError> {
+        let role = match self.config().siri_reply_channel {
+            SiriReplyChannel::Ch4 => PcmRole::Voice,
+            SiriReplyChannel::Ch5 | SiriReplyChannel::Ch5Duplex => PcmRole::Vr,
+        };
+        let pending = Arc::new(Mutex::new(VecDeque::new()));
+        let output = pending.clone();
+        let writer = PcmWriter::new(
+            move |packet| {
+                if let Packet::Data { timestamp_ms, data } = packet {
+                    output
+                        .lock()
+                        .expect("assistant frames")
+                        .push_back((timestamp_ms, data));
+                }
+                Ok(())
+            },
+            role,
+            input,
+            self.config().ch4_sample_rate,
+        )?;
+        Ok(AssistantWriter { writer, pending })
     }
     pub fn account(&self, role: Role, report: PcmReport) {
         let s = self.audio(role);
@@ -91,5 +89,51 @@ impl CarManager {
         self.pad_split_frame(&mut writer, role)?;
         self.account(role, writer.finish()?);
         Ok(writer.stats().accepted_packets != 0)
+    }
+}
+
+// Stage only one conversion at a time. PcmWriter consumes its input even
+// when a real-time sink is full, so retry the framed bytes, never the input.
+pub(super) struct AssistantWriter {
+    pub(super) writer: PcmWriter,
+    pending: Arc<Mutex<VecDeque<(u32, Vec<u8>)>>>,
+}
+
+impl AssistantWriter {
+    pub(super) fn buffered_samples(&self) -> usize {
+        self.writer.stats().buffered_samples
+            + self
+                .pending
+                .lock()
+                .expect("assistant frames")
+                .iter()
+                .map(|(_, data)| data.len() / 2)
+                .sum::<usize>()
+    }
+
+    pub(super) fn flush(&mut self, link: &CarManager, role: Role) -> AppResult<bool> {
+        let mut pending = self.pending.lock().expect("assistant frames");
+        while let Some((timestamp_ms, data)) = pending.pop_front() {
+            let samples = data.len() / 2;
+            match link
+                .session()
+                .ok_or("assistant session unavailable")?
+                .try_send(HostCommand::Assistant(AssistantCommand::Data { timestamp_ms, data }))
+            {
+                Ok(()) => {
+                    link.audio(role)
+                        .samples
+                        .fetch_add(samples as u64, Ordering::Relaxed);
+                }
+                Err(mpsc::error::TrySendError::Full(HostCommand::Assistant(AssistantCommand::Data { timestamp_ms, data }))) => {
+                    pending.push_front((timestamp_ms, data));
+                    link.audio(role).full.fetch_add(1, Ordering::Relaxed);
+                    log::debug!("retry assistant PCM: session command queue full");
+                    return Ok(false);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(true)
     }
 }

@@ -47,8 +47,6 @@ pub struct WebState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioProbe {
-    ReleaseVr,
-    TtsFirst,
     MediaMic,
 }
 

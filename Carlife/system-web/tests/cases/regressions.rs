@@ -34,7 +34,7 @@ fn proxy_forwards_stop_while_an_audio_probe_is_waiting_for_its_reply() {
     let (started, ready) = mpsc::channel();
     let app = thread::spawn(move || {
         let (mut probe, _) = listener.accept().unwrap();
-        assert_eq!(app_body(&mut probe), json!({"mode":"release_vr","probe_id":"test-2"}));
+        assert_eq!(app_body(&mut probe), json!({"mode":"media_mic","probe_id":"test-2"}));
         started.send(()).unwrap();
         let (mut stop, _) = listener.accept().unwrap();
         assert_eq!(app_body(&mut stop), json!({"mode":"cancel","probe_id":"test-2"}));
@@ -44,7 +44,7 @@ fn proxy_forwards_stop_while_an_audio_probe_is_waiting_for_its_reply() {
             .unwrap();
     });
     let address = fixture.address;
-    let client = thread::spawn(move || request(address, "POST", PATH, Some(json!({"mode":"release_vr","probe_id":"test-2"})), true));
+    let client = thread::spawn(move || request(address, "POST", PATH, Some(json!({"mode":"media_mic","probe_id":"test-2"})), true));
     ready.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(
         fixture

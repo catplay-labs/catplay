@@ -10,9 +10,9 @@
 
 所有 POST 带 `X-P2L-Control: 1` 和 JSON 请求体。普通请求超时 6 秒，系统操作提交 12 秒、硬件测试 16 秒、文件下载 30 秒，超时覆盖响应体读取。前端只向同源接口请求数据。
 
-CarLife 页的音频测试共用 `POST /carlife/api/diag/ch4_ch5_duplex`。`{}` 保留原双向测试。`mode` 为 `release_vr` 时，收到 CH5 音频后释放 VR 并保持开麦，再发 CH4 测试音。`tts_first` 先发约 1 秒 CH4，再开麦。`media_mic` 同时测试 CH3 媒体和 CH5 麦克风。各阶段的 `last_pcm_ms` 从本阶段开始计时，无包时为空。写出包数和麦克风 RMS 都无法确认车机是否播放了测试音。
+CarLife 页的音频测试共用 `POST /carlife/api/diag/ch4_ch5_duplex`。`{}` 保留原双向测试。`mode` 为 `media_mic` 时，同时测试 CH3 媒体和 CH5 麦克风。各阶段的 `last_pcm_ms` 从本阶段开始计时，无包时为空。写出包数和麦克风 RMS 都无法确认车机是否播放了测试音。
 
-开始这三项测试前请先暂停音乐。每轮由页面用 `crypto.getRandomValues` 生成新的 128 位随机标识。开始请求形如 `{"mode":"tts_first","probe_id":"…"}`，「停止测试」和重试均发送 `{"mode":"cancel","probe_id":"…"}`，复用本轮标识。两类请求都要求 `probe_id` 为非全空白字符串，最多 64 字节。标识与当前测试不符时停止请求返回 409，不会中断其他页面的测试。
+开始 `media_mic` 测试前请先暂停音乐。每轮由页面用 `crypto.getRandomValues` 生成新的 128 位随机标识。开始请求形如 `{"mode":"media_mic","probe_id":"…"}`，「停止测试」和重试均发送 `{"mode":"cancel","probe_id":"…"}`，复用本轮标识。两类请求都要求 `probe_id` 为非全空白字符串，最多 64 字节。标识与当前测试不符时停止请求返回 409，不会中断其他页面的测试。
 
 停止接口返回 200 和 `{"stop_requested":true}` 表示已请求停止。页面等待原请求结束后才恢复操作，并保留原请求的失败原因。隐藏页面会中止浏览器请求，已进入主程序的测试仍可能继续。
 

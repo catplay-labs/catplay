@@ -30,6 +30,7 @@ async fn audio(h: &mut Hu, expected: u32) -> openlife_md::Message {
 async fn released(h: &mut Hu) {
     assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
     assert!(!h.link.arbiter().voice().releasing);
+    assert!(!h.link.arbiter().voice().ending_assistant);
 }
 
 async fn vr_call_init(h: &mut Hu) {
@@ -612,4 +613,93 @@ async fn replacing_the_phone_retires_the_call_before_new_music_can_start() {
     let data = h.peer.expect(id::MEDIA_DATA).await;
     assert_eq!(data.timestamp_ms, Some(0));
     assert_eq!(data.body, 23i16.to_le_bytes().repeat(2048));
+}
+
+#[tokio::test]
+async fn cancelling_before_duplex_reply_admission_does_not_wait_for_idle() {
+    let mut h = setup(TelephonyMode::DownlinkOnly).await;
+    let (mut siri, mut pcm) = h.player(5, Role::Speech, 16000);
+    h.mode(Speaking);
+    pcm.write(&[99; 320]);
+    siri.on_event(Start);
+    fill_commands(&h, 8);
+    h.drive();
+    assert!(h.link.arbiter().voice().retry.is_some());
+    drop(siri);
+    h.mode(SpeechMode::None);
+    tokio::task::yield_now().await;
+    h.drive();
+    assert!(!h.link.arbiter().voice().releasing);
+    assert!(!h.link.arbiter().voice().ending_assistant);
+    arm_siri(&h, 6);
+    h.drive();
+    audio(&mut h, id::MIC_RECOG_START).await;
+}
+
+#[tokio::test]
+async fn cancelling_between_start_and_reply_releases_a_silent_assistant() {
+    let mut h = setup(TelephonyMode::DownlinkOnly).await;
+    let (mut siri, mut pcm) = h.player(5, Role::Speech, 16000);
+    h.mode(Speaking);
+    pcm.write(&[99; 320]);
+    siri.on_event(Start);
+    fill_commands(&h, 7);
+    h.drive();
+    {
+        let state = h.link.arbiter().voice();
+        assert!(state.retry.is_some());
+        assert!(state.duplex.active && !state.duplex.open);
+    }
+    drop(siri);
+    h.mode(SpeechMode::None);
+    tokio::task::yield_now().await;
+    h.drive();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            h.drive();
+            {
+                let state = h.link.arbiter().voice();
+                if !state.ending_assistant && !state.duplex.active {
+                    break;
+                }
+            }
+            h.link.arbiter().changed().await;
+        }
+    })
+    .await
+    .expect("release even when no reply started");
+    arm_siri(&h, 6);
+    h.drive();
+    audio(&mut h, id::MIC_RECOG_START).await;
+}
+
+#[tokio::test]
+async fn cancelled_one_way_speech_cannot_restart_from_late_pcm() {
+    let mut h = setup(TelephonyMode::DownlinkOnly).await;
+    let player = |id| {
+        let format = AudioStreamBasicDescription::fill_pcm(16000, 16, 16, 1, false);
+        let mut player = Player::new(h.link.clone(), 1, id, Role::Speech, format, h.peer.monitor.clone());
+        let (producer, consumer) = RingBuffer::spsc(16384);
+        player.init(consumer, format).unwrap();
+        (player, producer)
+    };
+    let (mut first, mut pcm) = player(5);
+    let (mut next, mut later) = player(6);
+    h.mode(Speaking);
+    pcm.write(&[11; 320]);
+    first.on_event(Start);
+    h.drive();
+    h.peer.expect(id::VR_DATA).await;
+    h.mode(SpeechMode::None);
+    h.drive();
+    h.peer.expect(id::VR_STOP).await;
+    released(&mut h).await;
+    pcm.write(&[12; 320]);
+    first.on_event(AddedDataToRing);
+    h.drive();
+    assert!(!h.link.arbiter().voice().duplex.busy());
+    later.write(&[13; 320]);
+    next.on_event(Start);
+    h.drive();
+    assert_eq!(h.peer.expect(id::VR_DATA).await.body, 13i16.to_le_bytes().repeat(320));
 }

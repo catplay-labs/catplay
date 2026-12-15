@@ -59,7 +59,7 @@ Join the adapter's Wi-Fi and open `http://192.168.50.2/`. The [system web servic
 - `/carlife/` shows session status, settings and hardware tests. The active Wi-Fi configuration comes from CatPlay's system snapshot. If `network_requires_system_apply` is true, saved values differ from that snapshot. Restarting the application alone leaves the access point unchanged.
 - `/system/diagnostics/` provides logs and diagnostic downloads even when the application is stopped. Collect RAM logs before powering off.
 
-Park, pause music, and lower the volume before using the hardware tests on `/carlife/`. Speak continuously while listening for the 3-second 1 kHz tone. **Release VR** waits for CH5 microphone data, releases VR without sending a microphone stop command, then plays the tone on CH4. **CH4 first** sends about one second of audio before starting the microphone. **CH3 media** pairs CH3 playback with CH5 capture. Packet counts, bytes, and RMS describe microphone input only. Listen to verify speaker output. These tests have not yet been verified in a vehicle.
+Park, pause music, and lower the volume before using the hardware tests on `/carlife/`. Speak continuously while listening for the 3-second 1 kHz tone. **CH3 media** pairs CH3 playback with CH5 capture. Packet counts, bytes, and RMS describe microphone input only. Listen to verify speaker output. This test has not yet been verified in a vehicle.
 
 ## Tests
 
@@ -94,7 +94,7 @@ Queue counts and successful USB writes show how far data traveled through the ad
 
 ## Sources and notices
 
-- [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb) is the upstream base of [this fork](https://github.com/kuailezhiyuan/catplay). The [application manifest](app/Cargo.toml) pins [OpenLife `b186f17`](https://github.com/kuailezhiyuan/openlife-rs/commit/b186f17804099951df349223c08ac27b5bb98598) for CarLife sessions, profiles, USB and TCP.
+- [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb) is the upstream base of [this fork](https://github.com/kuailezhiyuan/catplay). The [application manifest](app/Cargo.toml) pins [OpenLife `4be5561`](https://github.com/kuailezhiyuan/openlife-rs/commit/4be55611bf54f2d1ad7f1aba6efc5c24e959e858) for CarLife sessions, profiles, USB and TCP.
 - [Notices](provenance/NOTICE), [historical source revisions](provenance/source-revisions.json) and [protocol references](provenance/protocol-upstreams.json) document earlier imports and adaptations.
 - [RCS and CSM credits](carplay-rcs/NOTICE.md) cover DiPlay and xcertplay. The [connection font notice](app/assets/NOTICE) identifies the Noto Sans CJK SC subset and its [license](app/assets/OFL.txt).
 

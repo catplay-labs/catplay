@@ -185,6 +185,7 @@ async fn replacing_the_player_or_phone_never_replays_a_pending_reply() {
         h.link.push_speech(5, &[132; 320]);
         h.link.record_phone(phone);
         h.link.open_speech(phone, 6, PcmFormat::MICROPHONE);
+        h.drive();
         next_tts(&mut h, id::NAVI_TTS_END).await;
         h.link.push_speech(5, &[133; 320]);
         h.link.stop_speech(5, true);
@@ -232,4 +233,83 @@ async fn gap_while_still_speaking_can_restart_ch4() {
     h.drive();
     next_tts(&mut h, id::NAVI_TTS_INIT).await;
     assert_eq!(next_tts(&mut h, id::NAVI_TTS_DATA).await.body, 132i16.to_le_bytes().repeat(320));
+}
+
+#[tokio::test]
+async fn assistant_tts_uses_the_configured_mono_sample_rate() {
+    let mut h = Hu::configured(Config {
+        siri_reply_channel: SiriReplyChannel::Ch4,
+        ch4_sample_rate: 24000,
+        ..Default::default()
+    })
+    .await;
+    let (mut player, mut pcm) = h.player(5, Role::Speech, 24000);
+    h.mode(Listen);
+    h.mode(Speaking);
+    pcm.write(&[33; 480]);
+    player.on_event(AudioPlayerEvent::Stop);
+    h.drive();
+    assert_eq!(
+        next_tts(&mut h, id::NAVI_TTS_INIT).await.body,
+        openlife_md::proto::media_init(24000, 1)
+    );
+    assert_eq!(next_tts(&mut h, id::NAVI_TTS_DATA).await.body, 33i16.to_le_bytes().repeat(480));
+    next_tts(&mut h, id::NAVI_TTS_END).await;
+}
+
+#[tokio::test]
+async fn idle_during_tts_does_not_complete_an_assistant_end() {
+    let mut h = reply().await;
+    h.link.stop_speech(5, true);
+    h.drive();
+    assert!(h.link.arbiter().voice().ending_assistant);
+    h.link.voice_released();
+    assert!(h.link.arbiter().voice().ending_assistant);
+    next_tts(&mut h, id::NAVI_TTS_END).await;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while h.link.arbiter().voice().ending_assistant {
+            h.link.arbiter().changed().await;
+        }
+    })
+    .await
+    .expect("assistant released after TTS end");
+}
+
+#[tokio::test]
+async fn full_fifo_preserves_short_reply_and_reopened_player_clock() {
+    for reopen in [false, true] {
+        let mut h = ch4().await;
+        h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+        h.mode(Listen);
+        h.mode(Speaking);
+        h.link.push_speech(5, &[131; 320]);
+        h.link.stop_speech(5, true);
+        for _ in 0..6 {
+            h.link
+                .send_command(HostCommand::Navigation(openlife_md::HostNavigation::SourceChanged))
+                .unwrap();
+        }
+        h.drive();
+        assert_eq!(h.link.audio(Role::Speech).full.load(Ordering::Relaxed), 1);
+        if reopen {
+            h.link.open_speech(1, 6, PcmFormat::MICROPHONE);
+            h.link.push_speech(6, &[132; 320]);
+            h.link.stop_speech(6, true);
+        }
+        tokio::task::yield_now().await;
+        h.drive();
+        next_tts(&mut h, id::NAVI_TTS_INIT).await;
+        let first = next_tts(&mut h, id::NAVI_TTS_DATA).await;
+        assert_eq!(first.body, 131i16.to_le_bytes().repeat(320));
+        next_tts(&mut h, id::NAVI_TTS_END).await;
+        if reopen {
+            h.drive();
+            next_tts(&mut h, id::NAVI_TTS_INIT).await;
+            let second = next_tts(&mut h, id::NAVI_TTS_DATA).await;
+            assert_eq!(second.body, 132i16.to_le_bytes().repeat(320));
+            assert_eq!(second.timestamp_ms, Some(0));
+            next_tts(&mut h, id::NAVI_TTS_END).await;
+        }
+        assert_eq!(h.link.audio(Role::Speech).dropped.load(Ordering::Relaxed), 0);
+    }
 }

@@ -25,9 +25,9 @@ fn completed_media_before_start_keeps_all_pcm_and_orders_stop_after_tail() {
     p.on_event(AudioPlayerEvent::AddedDataToRing);
     assert!(media.is_empty());
     p.on_event(AudioPlayerEvent::Stop);
-    assert!(matches!(media.try_recv().unwrap(), Music::Format { rate: 48000, channels: 2 }));
+    assert!(matches!(media.try_recv().unwrap().1, Music::Format { rate: 48000, channels: 2 }));
     let mut bytes = vec![];
-    while let Music::Pcm { data, .. } = media.try_recv().unwrap() {
+    while let Music::Pcm { data, .. } = media.try_recv().unwrap().1 {
         bytes.extend(data);
     }
     assert_eq!(bytes.len(), 5 * 4096);
@@ -45,13 +45,13 @@ fn consecutive_short_clips_and_split_stereo_frame_finish_once() {
         p.on_event(AudioPlayerEvent::Stop);
     }
     for n in 1..=2 {
-        assert!(matches!(media.try_recv(), Ok(Music::Format { .. })));
-        let Music::Pcm { data, timestamp_ms } = media.try_recv().unwrap() else {
+        assert!(matches!(media.try_recv(), Ok((_, Music::Format { .. }))));
+        let Music::Pcm { data, timestamp_ms } = media.try_recv().unwrap().1 else {
             panic!()
         };
         assert_eq!(timestamp_ms, 0);
         assert_eq!(&data[..8], &[n, 0, n, 0, n, 0, 0, 0]);
-        assert!(matches!(media.try_recv(), Ok(Music::Ended)));
+        assert!(matches!(media.try_recv(), Ok((_, Music::Ended))));
     }
     assert!(media.is_empty());
 }
@@ -90,9 +90,9 @@ fn repeated_record_and_screen_stop_preserve_music_but_replacement_retires_it() {
     pcm.write(&[72; 2048]);
     p.on_event(AudioPlayerEvent::AddedDataToRing);
     drop(p);
-    assert!(matches!(media.try_recv(), Ok(Music::Format { .. })));
-    assert!(matches!(media.try_recv(),Ok(Music::Pcm{data,..}) if data[0]==41));
-    assert!(matches!(media.try_recv(), Ok(Music::Ended)));
+    assert!(matches!(media.try_recv(), Ok((_, Music::Format { .. }))));
+    assert!(matches!(media.try_recv(),Ok((_, Music::Pcm{data,..})) if data[0]==41));
+    assert!(matches!(media.try_recv(), Ok((_, Music::Ended))));
     assert!(media.is_empty());
 }
 #[test]
@@ -111,12 +111,12 @@ fn stalled_openlife_media_preserves_end_and_next_format_at_capacity() {
     let (mut next, mut samples) = player(&link, 2, Role::Media);
     samples.write(&[2; 2048]);
     next.on_event(AudioPlayerEvent::Start);
-    assert!(matches!(media.try_recv(), Ok(Music::Format { .. })));
+    assert!(matches!(media.try_recv(), Ok((_, Music::Format { .. }))));
     for _ in 0..27 {
-        assert!(matches!(media.try_recv(), Ok(Music::Pcm { .. })));
+        assert!(matches!(media.try_recv(), Ok((_, Music::Pcm { .. }))));
     }
-    assert!(matches!(media.try_recv(), Ok(Music::Ended)));
-    assert!(matches!(media.try_recv(), Ok(Music::Format { rate: 48000, channels: 2 })));
+    assert!(matches!(media.try_recv(), Ok((_, Music::Ended))));
+    assert!(matches!(media.try_recv(), Ok((_, Music::Format { rate: 48000, channels: 2 }))));
     assert!(media.is_empty());
 }
 
@@ -163,8 +163,8 @@ fn reconnect_discards_unstarted_music_before_playing_new_pcm() {
     link.reset_speech();
     samples.write(&[42; 2048]);
     music.on_event(AudioPlayerEvent::Start);
-    assert!(matches!(media.try_recv(), Ok(Music::Format { .. })));
-    let Music::Pcm { data, .. } = media.try_recv().unwrap() else {
+    assert!(matches!(media.try_recv(), Ok((_, Music::Format { .. }))));
+    let Music::Pcm { data, .. } = media.try_recv().unwrap().1 else {
         panic!()
     };
     assert_eq!(data[0], 42);

@@ -167,7 +167,7 @@ impl DiagnosticCapture {
             }
         })
         .await
-        .map_err(|error| format!("CarLife diagnostic MIC_END/VR_IDLE write deadline: {error}"))?
+        .map_err(|error| format!("CarLife diagnostic microphone release deadline: {error}"))?
     }
 }
 impl Drop for DiagnosticCapture {

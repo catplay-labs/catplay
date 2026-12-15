@@ -1,20 +1,21 @@
-//! Direct CH5 commands share the session FIFO with the half-duplex assistant.
+//! CH5 direction changes share the session FIFO with the half-duplex assistant.
 //! Keep the microphone independent of the PCM writer, including between clips.
 use super::*;
 
 struct Output {
     stream: Playback,
     pcm: VecDeque<i16>,
-    writer: Option<PcmWriter>,
+    writer: Option<AssistantWriter>,
     stopped: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Duplex {
     pub(super) active: bool,
-    // The previous clip may still owe its padded tail and STOP when MainAudio reopens.
+    retired: Option<(u64, u64)>,
+    // Keep the previous padded tail across a MainAudio reopen.
     output: VecDeque<Output>,
-    // An admitted INIT still needs a STOP if the producer is cancelled.
+    // Track reply segments independently from the microphone.
     pub(super) open: bool,
 }
 
@@ -33,7 +34,10 @@ impl Duplex {
 
     pub(super) fn discard(&mut self, link: &CarManager) {
         for out in self.output.drain(..) {
-            let buffered = out.writer.map_or(0, |w| w.stats().buffered_samples);
+            if !out.stream.duplex_speech {
+                self.retired = Some((out.stream.phone, out.stream.id));
+            }
+            let buffered = out.writer.map_or(0, |w| w.buffered_samples());
             link.audio(out.stream.role)
                 .dropped
                 .fetch_add((out.pcm.len() + buffered) as u64, Ordering::Relaxed);
@@ -41,6 +45,12 @@ impl Duplex {
     }
 
     pub(super) fn push(&mut self, link: &CarManager, stream: Playback, samples: &[i16]) {
+        if self.retired == Some((stream.phone, stream.id)) {
+            link.audio(stream.role)
+                .dropped
+                .fetch_add(samples.len() as u64, Ordering::Relaxed);
+            return;
+        }
         if let Some(old) = self.output.back()
             && old.stream.id != stream.id
         {
@@ -92,7 +102,7 @@ impl Duplex {
 
     pub(super) fn stop(&mut self, link: &CarManager) -> AppResult<()> {
         if self.open {
-            link.send_command(HostCommand::Audio(AudioCommand::VrStop))?;
+            link.send_command(HostCommand::Assistant(AssistantCommand::ReplyEnded))?;
             self.open = false;
         }
         Ok(())
@@ -105,12 +115,8 @@ impl Duplex {
         let Some(out) = self.output.front_mut() else { return Ok(()) };
         let role = out.stream.role;
         if out.writer.is_none() {
-            let writer = link.duplex_writer(out.stream.format)?;
-            let format = writer.output_format();
-            link.send_command(HostCommand::Audio(AudioCommand::VrInit {
-                rate: format.sample_rate,
-                channels: format.channels.into(),
-            }))?;
+            let writer = link.assistant_writer(out.stream.format)?;
+            link.send_command(HostCommand::Assistant(AssistantCommand::Reply))?;
             self.open = true;
             out.writer = Some(writer);
         }
@@ -134,8 +140,17 @@ impl Voice {
         if self.prompt_active {
             return Ok(());
         }
-        self.duplex.active = true;
-        self.record(link, true, self.listening())?;
+        let mic = self.listening();
+        if !self.duplex.active {
+            self.start_assistant(link, mic)?;
+            self.duplex.active = true;
+        } else if mic != self.recording {
+            link.send_command(HostCommand::Assistant(AssistantCommand::Microphone(mic)))?;
+            self.recording = mic;
+            if !mic {
+                link.microphone().clear();
+            }
+        }
         self.duplex.drain(link, &mut self.retry)
     }
 }
