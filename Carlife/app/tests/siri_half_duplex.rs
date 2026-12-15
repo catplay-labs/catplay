@@ -403,3 +403,6 @@ async fn reconnect_discards_prestart_pcm_only_once() {
 
 #[path = "duplex_ch5.rs"]
 mod duplex_ch5;
+
+#[path = "siri_ch4_tail.rs"]
+mod siri_ch4_tail;

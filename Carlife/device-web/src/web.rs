@@ -44,10 +44,33 @@ pub struct WebState {
     pub actions: mpsc::Sender<DiagnosticAction>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioProbe {
+    ReleaseVr,
+    TtsFirst,
+    MediaMic,
+}
+
 pub enum DiagnosticAction {
-    DuplexTest { reply: oneshot::Sender<AppResult<Value>> },
-    RecordCh5 { reply: oneshot::Sender<AppResult<Vec<u8>>> },
-    TestHud { reply: oneshot::Sender<AppResult<Value>> },
+    DuplexTest {
+        reply: oneshot::Sender<AppResult<Value>>,
+    },
+    AudioProbe {
+        mode: AudioProbe,
+        probe_id: String,
+        reply: oneshot::Sender<AppResult<Value>>,
+    },
+    CancelProbe {
+        probe_id: String,
+        reply: oneshot::Sender<AppResult<Value>>,
+    },
+    RecordCh5 {
+        reply: oneshot::Sender<AppResult<Vec<u8>>>,
+    },
+    TestHud {
+        reply: oneshot::Sender<AppResult<Value>>,
+    },
 }
 
 #[derive(Debug)]
@@ -476,6 +499,12 @@ struct DebugUpdate {
 #[serde(deny_unknown_fields)]
 struct EmptyRequest {}
 #[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum DuplexRequest {
+    Original {},
+    WithMode { mode: String, probe_id: String },
+}
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResetRequest {
     erase_pairings: bool,
@@ -608,9 +637,23 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
             )
         }
         ("POST", "/api/diag/ch4_ch5_duplex") => {
-            let _: EmptyRequest = json_body(request)?;
             let (reply, receiver) = oneshot::channel();
-            enqueue(state, DiagnosticAction::DuplexTest { reply })?;
+            let action = match json_body(request)? {
+                DuplexRequest::Original {} => DiagnosticAction::DuplexTest { reply },
+                DuplexRequest::WithMode { mode, probe_id } => {
+                    if probe_id.trim().is_empty() || probe_id.len() > 64 {
+                        return Err(HttpError::new(400, "probe_id must be nonblank and at most 64 bytes"));
+                    }
+                    if mode == "cancel" {
+                        DiagnosticAction::CancelProbe { probe_id, reply }
+                    } else {
+                        let mode = serde_json::from_value(Value::String(mode))
+                            .map_err(|error| HttpError::new(400, format!("invalid audio probe mode: {error}")))?;
+                        DiagnosticAction::AudioProbe { mode, probe_id, reply }
+                    }
+                }
+            };
+            enqueue(state, action)?;
             Response::json(200, &action_reply(receiver).await?)
         }
         ("POST", "/api/diag/hu-sample.json") => {

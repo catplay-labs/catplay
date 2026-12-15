@@ -83,7 +83,11 @@ impl Delegate for Host {
             .audio_state(state.microphone_active, state.prompt_active);
     }
     fn call_changed(&self, selection: Option<CallSelection>) {
+        let diagnostic = self.link.probe_running();
         self.link.call_changed(selection);
+        if diagnostic {
+            return;
+        }
         self.monitor
             .diagnostics()
             .set_status("call", json!(selection.map(selected_route)));

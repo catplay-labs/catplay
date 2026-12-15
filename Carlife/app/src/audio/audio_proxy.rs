@@ -147,7 +147,12 @@ impl AudioPlayer for Player {
                 self.drain();
             }
             AudioPlayerEvent::AddedDataToRing if self.running => self.drain(),
-            AudioPlayerEvent::Pause => self.running = false,
+            AudioPlayerEvent::Pause => {
+                self.running = false;
+                if matches!(self.stream.role, Role::Media) {
+                    self.link.arbiter().note_media_pause(self.stream);
+                }
+            }
             AudioPlayerEvent::Stop => {
                 // A short completed stream may end before its first startup
                 // deadline. Preserve its PCM; an explicitly paused stream
@@ -171,7 +176,7 @@ impl Drop for Player {
     }
 }
 
-fn push_pcm(link: &CarManager, role: Role, writer: &mut PcmWriter, samples: &[i16]) {
+pub(super) fn push_pcm(link: &CarManager, role: Role, writer: &mut PcmWriter, samples: &[i16]) {
     match writer.push(samples) {
         Ok(report) => link.account(role, report),
         Err(error) if error.full() => {

@@ -412,36 +412,64 @@ impl CarManager {
     }
     pub(crate) async fn diagnostics(self, mut actions: mpsc::Receiver<DiagnosticAction>, monitor: Monitor) -> AppResult<()> {
         while let Some(action) = actions.recv().await {
-            let delivered = match action {
-                DiagnosticAction::TestHud { mut reply } => {
-                    let result = tokio::select! {
-                        _ = reply.closed() => Err("HUD diagnostic cancelled by HTTP client".into()),
-                        result = self.diagnostic_hud() => result,
-                    };
-                    if let Err(error) = &result {
-                        monitor.error("CarLife HUD diagnostic", error);
-                    }
-                    reply.send(result).is_ok()
+            if let DiagnosticAction::CancelProbe { probe_id, reply } = action {
+                let result = if self.cancel_probe(&probe_id) {
+                    Ok(json!({"stop_requested":true}))
+                } else {
+                    Err("当前没有音频对比测试".into())
+                };
+                if reply.send(result).is_err() {
+                    log::debug!("probe stop requester disconnected");
                 }
-                DiagnosticAction::DuplexTest { mut reply } => {
-                    let result = tokio::select! {
-                        _ = reply.closed() => Err("Duplex diagnostic cancelled by HTTP client".into()),
-                        result = self.diagnostic_duplex(&monitor) => result,
-                    };
-                    if let Err(error) = &result {
-                        monitor.error("CarLife Ch4/Ch5 diagnostic", error);
+                continue;
+            }
+            if self.probe_running() {
+                reject_busy(action);
+                continue;
+            }
+            if let DiagnosticAction::AudioProbe { mode, probe_id, reply } = action {
+                self.begin_audio_probe(mode, probe_id, reply, monitor.clone());
+                continue;
+            }
+            let mut run = std::pin::pin!(async {
+                match action {
+                    DiagnosticAction::CancelProbe { .. } | DiagnosticAction::AudioProbe { .. } => unreachable!(),
+                    DiagnosticAction::TestHud { mut reply } => {
+                        let result = tokio::select! {
+                            _ = reply.closed() => Err("HUD diagnostic cancelled by HTTP client".into()),
+                            result = self.diagnostic_hud() => result,
+                        };
+                        if let Err(error) = &result {
+                            monitor.error("CarLife HUD diagnostic", error);
+                        }
+                        reply.send(result).is_ok()
                     }
-                    reply.send(result).is_ok()
+                    DiagnosticAction::DuplexTest { mut reply } => {
+                        let result = tokio::select! {
+                            _ = reply.closed() => Err("Duplex diagnostic cancelled by HTTP client".into()),
+                            result = self.diagnostic_duplex(&monitor) => result,
+                        };
+                        if let Err(error) = &result {
+                            monitor.error("CarLife Ch4/Ch5 diagnostic", error);
+                        }
+                        reply.send(result).is_ok()
+                    }
+                    DiagnosticAction::RecordCh5 { mut reply } => {
+                        let result = tokio::select! {
+                            _ = reply.closed() => Err("Ch5 recording cancelled by HTTP client".into()),
+                            result = self.diagnostic_record(&monitor) => result,
+                        };
+                        if let Err(error) = &result {
+                            monitor.error("CarLife Ch5 recording", error);
+                        }
+                        reply.send(result).is_ok()
+                    }
                 }
-                DiagnosticAction::RecordCh5 { mut reply } => {
-                    let result = tokio::select! {
-                        _ = reply.closed() => Err("Ch5 recording cancelled by HTTP client".into()),
-                        result = self.diagnostic_record(&monitor) => result,
-                    };
-                    if let Err(error) = &result {
-                        monitor.error("CarLife Ch5 recording", error);
-                    }
-                    reply.send(result).is_ok()
+            });
+            let delivered = loop {
+                tokio::select! {
+                    done=&mut run=>break done,
+                    pending=actions.recv()=>match pending{Some(other)=>reject_busy(other),None=>return Ok(())},
                 }
             };
             if !delivered {
@@ -449,6 +477,18 @@ impl CarManager {
             }
         }
         Ok(())
+    }
+}
+
+fn reject_busy(action: DiagnosticAction) {
+    use DiagnosticAction::*;
+    let error = "已有硬件测试正在运行".into();
+    let sent = match action {
+        AudioProbe { reply, .. } | CancelProbe { reply, .. } | DuplexTest { reply } | TestHud { reply } => reply.send(Err(error)).is_ok(),
+        RecordCh5 { reply } => reply.send(Err(error)).is_ok(),
+    };
+    if !sent {
+        log::debug!("busy hardware diagnostic requester disconnected");
     }
 }
 

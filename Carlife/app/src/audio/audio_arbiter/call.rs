@@ -369,6 +369,11 @@ impl CarManager {
     pub(crate) fn call_changed(&self, selection: Option<CallSelection>) {
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
+        if let Some(probe) = &mut state.probe {
+            probe.call_changed(selection);
+            arbiter.wake();
+            return;
+        }
         if let Some(selection) = selection {
             let turn = state.calls.turns.front_mut().expect("MD accepted call");
             if turn.stage == Stage::Starting {

@@ -26,7 +26,11 @@
         options.body = JSON.stringify(body);
       }
       const response = await fetcher(path, options);
-      if (!response.ok) throw new Error(`HTTP ${response.status}：${(await response.text()).slice(0, 600)}`);
+      if (!response.ok) {
+        const error = new Error(`HTTP ${response.status}：${(await response.text()).slice(0, 600)}`);
+        error.status = response.status;
+        throw error;
+      }
       const data = type === 'blob' ? await response.blob() : type === 'text' ? await response.text() : await response.json();
       return {status: response.status, data};
     } catch (error) {
@@ -334,15 +338,107 @@
       show('hu-sample-result', '下载失败：'+errorText(error));
     } finally { appBusy = false; gates(); }
   });
-  for (const [id,path] of [['duplex','ch4_ch5_duplex'],['hud','test_hud'],['record','record_ch5.wav']]) if (byId(id)) byId(id).addEventListener('click', async () => {
-    if (!appOnline || !huReady || appBusy) return;
-    if (id === 'record' && !root.confirm('开始录制 5 秒车机 CH5 麦克风音频并下载 WAV？请告知车内人员。录音不会放进系统诊断包。')) return;
-    appBusy = true; gates(); show('hardware-result', id === 'record' ? '正在录制 5 秒真实 CH5 音频…' : '正在等待车机测试结果…');
+  const probePath = '/carlife/api/diag/ch4_ch5_duplex';
+  const phaseLabels = {
+    release_vr: {before_vr_idle:'释放 VR 前', after_vr_idle:'释放 VR 后'},
+    tts_first: {before_mic:'开麦前', after_mic:'开麦后'},
+    media_mic: {media_mic:'CH3 媒体与 CH5 收音'}
+  };
+  function probeSummary(mode, data) {
+    const labels = phaseLabels[mode];
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    if (data.mode !== mode || ![data.tone_hz,data.tone_ms,data.queued_packets,data.written_packets].every(count)
+        || !Array.isArray(data.phases) || data.phases.length !== Object.keys(labels).length) {
+      throw new Error('测试结果缺少有效的测试音或阶段数据');
+    }
+    const lines = [`${mode === 'media_mic' ? 'CH3' : 'CH4'} 测试音 ${data.tone_hz} Hz · ${data.tone_ms} ms`,
+      `已入队 ${data.queued_packets} 包，已写出 ${data.written_packets} 包。是否能听到请以车内试听为准。`];
+    for (const [phase,label] of Object.entries(labels)) {
+      const sample = data.phases.find(item => item.phase === phase);
+      if (!sample || ![sample.observation_ms,sample.ch5_packets,sample.ch5_bytes].every(count)) {
+        throw new Error(`${label}的 CH5 统计无效`);
+      }
+      const last = sample.last_pcm_ms;
+      if (last !== null && !count(last)) throw new Error(`${label}的末包时间无效`);
+      const rms = sample.ch5_rms_s16;
+      if (rms !== null && !(Number.isFinite(rms) && rms >= 0)) throw new Error(`${label}的 RMS 无效`);
+      const signal = !sample.ch5_packets ? '无包' : rms === null ? '无有效样本' : rms === 0 ? '样本全零' : '有非零样本';
+      const timing = last === null ? '—' : '距本阶段开始 ' + last + ' ms';
+      const level = rms === null ? '—' : Number(rms.toPrecision(5));
+      lines.push('', `${label} · 观察 ${sample.observation_ms} ms`,
+        `CH5 ${sample.ch5_packets} 包 / ${sample.ch5_bytes} 字节`,
+        `RMS ${level}（${signal}）`, `最后一包 PCM · ${timing}`);
+    }
+    return lines.join('\n');
+  }
+  const stopProbe = byId('cancel-probe');
+  let probeId, stopRequest;
+  async function requestStop(id) {
+    stopProbe.disabled = true;
+    show('hardware-result','正在请求停止测试…');
     try {
-      if (id === 'record') { await download(`/carlife/api/diag/${path}`,'lynxair-ch5-5s.wav',16000); show('hardware-result','已收到 WAV 文件，请在浏览器下载中保存。'); }
-      else { const result = await request(`/carlife/api/diag/${path}`,{}, {timeout:16000}); show('hardware-raw',json(result.data)); show('hardware-result',result.status === 202 ? '测试请求已受理，尚未收到完成结果。' : '已收到真实测试结果；请结合原始结果和车机表现判断。'); }
-    } catch (error) { failure('硬件测试失败',error); show('hardware-result',`测试失败：${errorText(error)}`); }
-    finally { appBusy = false; gates(); }
+      const {status,data} = await request(probePath,{mode:'cancel',probe_id:id});
+      if (status !== 200 || data?.stop_requested !== true) throw new Error('主程序未确认停止请求');
+      if (!stopProbe.hidden) show('hardware-result','已请求停止，正在等待测试结束…');
+      return true;
+    } catch (error) {
+      report('请求停止测试失败',error);
+      if (!stopProbe.hidden) {
+        show('hardware-result',`停止请求失败，仍在等待测试结果。可重试停止。\n${errorText(error)}`);
+        stopProbe.disabled = false;
+      }
+      return false;
+    }
+  }
+  if (stopProbe) stopProbe.addEventListener('click', () => {
+    if (stopProbe.hidden || stopProbe.disabled) return;
+    stopRequest = requestStop(probeId);
+    return stopRequest;
+  });
+  for (const button of doc.querySelectorAll('[data-hardware]')) button.addEventListener('click', async () => {
+    if (!appOnline || !huReady || appBusy) return;
+    const id = button.id, mode = button.dataset.probe;
+    if (id === 'record' && !root.confirm('开始录制 5 秒车机 CH5 麦克风音频并下载 WAV？请告知车内人员。录音不会放进系统诊断包。')) return;
+    appBusy = true; gates();
+    show('hardware-raw','本次测试暂无原始结果');
+    try {
+      if (mode) {
+        const bytes = root.crypto.getRandomValues(new Uint8Array(16));
+        probeId = Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
+        stopProbe.hidden = false;
+        stopProbe.disabled = false;
+        show('hardware-result',`${button.textContent}测试中，请持续说话并留意测试音…`);
+      } else {
+        show('hardware-result', id === 'record' ? '正在录制 5 秒真实 CH5 音频…' : '正在等待车机测试结果…');
+      }
+      if (id === 'record') {
+        await download('/carlife/api/diag/record_ch5.wav','lynxair-ch5-5s.wav',16000);
+        show('hardware-result','已收到 WAV 文件，请在浏览器下载中保存。');
+        return;
+      }
+      const path = id === 'hud' ? '/carlife/api/diag/test_hud' : probePath;
+      const result = await request(path,mode ? {mode,probe_id:probeId} : {},{timeout:16000});
+      show('hardware-raw',json(result.data));
+      if (result.status === 202) show('hardware-result','测试请求已受理，尚未收到完成结果。');
+      else show('hardware-result',mode ? probeSummary(mode,result.data) : '已收到真实测试结果，请结合原始结果和车机表现判断。');
+    } catch (error) {
+      if (mode && error.status === 409 && await stopRequest) {
+        report('停止后音频测试中断',error);
+        show('hardware-raw',errorText(error));
+        show('hardware-result',`测试已中断。\n${errorText(error)}`);
+      } else {
+        failure('硬件测试失败',error);
+        show('hardware-result',`测试失败：${errorText(error)}`);
+      }
+    } finally {
+      if (mode) {
+        stopProbe.hidden = true;
+        await stopRequest;
+        stopRequest = undefined;
+        probeId = undefined;
+      }
+      appBusy = false; gates();
+    }
   });
   function renderCollection(value) {
     if (!value || typeof value.active !== 'boolean') throw new Error('采集状态缺少有效 active 字段');

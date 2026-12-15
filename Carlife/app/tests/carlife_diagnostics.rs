@@ -337,3 +337,6 @@ fn active_diagnostic_samples_do_not_enter_the_call_fifo() {
     assert!(!link.call_microphone(1, &mut [0; 160]));
     assert_eq!(link.microphone().status().queued_samples, 0);
 }
+
+#[path = "audio_probes.rs"]
+mod audio_probes;

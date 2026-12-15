@@ -75,6 +75,15 @@ impl<R: Receiver> Receiver for Observed<R> {
             stats
                 .rx_bytes
                 .fetch_add(c.body.len() as u64, Ordering::Relaxed);
+            // Count wire PCM before OpenLife's microphone ownership filter.
+            // Otherwise the pre-MIC_START baseline would always be zero.
+            if c.channel == 5
+                && self.link.probe_running()
+                && let Some(m) = frame::decode(c.channel, &c.body)
+                && m.service_type == openlife_md::service::VR_MIC_DATA
+            {
+                self.link.probe_pcm(&m.body);
+            }
             if c.channel == 1
                 && let Some(m) = frame::decode(1, &c.body)
             {
@@ -92,11 +101,17 @@ struct Write {
     channel: u32,
     len: u64,
     control: Option<Message>,
+    audio_service: Option<u32>,
 }
 impl Write {
-    fn new(c: &Chunk) -> Self {
+    fn new(c: &Chunk, link: &CarManager) -> Self {
         Self {
             start: Instant::now(),
+            audio_service: if matches!(c.channel, 3 | 4) && link.probe_running() {
+                link.probe_frame(c)
+            } else {
+                None
+            },
             channel: c.channel,
             len: c.body.len() as u64,
             control: if c.channel == 1 { frame::decode(1, &c.body) } else { None },
@@ -115,6 +130,11 @@ impl Write {
         if self.channel == 3 {
             stats.media.fetch_add(1, Ordering::Relaxed);
         }
+        if let Some(service) = self.audio_service
+            && link.probe_running()
+        {
+            link.probe_written(service);
+        }
         if let Some(m) = self.control {
             link.trace(true, m, monitor);
         }
@@ -122,13 +142,18 @@ impl Write {
 }
 impl<W: Sender> Sender for Observed<W> {
     async fn send(&mut self, c: Chunk) -> io::Result<()> {
-        let write = Write::new(&c);
-        self.inner.send(c).await?;
+        let write = Write::new(&c, &self.link);
+        // TCP send() only admits a frame to its socket queue.
+        if write.audio_service.is_some() {
+            self.inner.send_confirmed(c).await?;
+        } else {
+            self.inner.send(c).await?;
+        }
         write.complete(&self.link, &self.monitor);
         Ok(())
     }
     async fn start_confirmed(&mut self, c: Chunk) -> io::Result<WriteCompletion> {
-        let write = Write::new(&c);
+        let write = Write::new(&c, &self.link);
         let done = self.inner.start_confirmed(c).await?;
         let link = self.link.clone();
         let monitor = self.monitor.clone();
