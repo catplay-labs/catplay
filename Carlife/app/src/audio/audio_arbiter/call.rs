@@ -47,10 +47,9 @@ impl Voice {
             let mode = link.call_mode();
             let mut handoff = false;
             if mode != Some(CallMode::Muted) {
-                handoff = self.owner != 0 || self.assistant != Phase::Waiting || self.module_running || self.duplex.open;
+                handoff = self.owner != 0 || self.assistant != Phase::Waiting || self.external_recording || self.duplex.active;
                 // MD retires the previous feeds itself. Only forget our buffered
                 // samples here. In particular, don't enqueue a second STOP.
-                self.prompt = false;
                 self.cancel(link);
                 self.listen_epoch += 1;
                 if let Some((role, writer)) = self.prompt_writer.take() {
@@ -132,15 +131,15 @@ impl Voice {
             Stage::Pending if link.voice_ready() => {
                 let microphone = turn.recorders != 0;
                 link.send_command(HostCommand::Call(CallCommand::Start {
-                    mode: turn.override_mode,
                     microphone,
+                    muted: turn.muted(),
                 }))?;
                 turn.microphone = microphone;
                 turn.stage = Stage::Starting;
                 if !turn.muted() {
                     self.assistant = Phase::Waiting;
                     self.recording = false;
-                    self.module_running = false;
+                    self.external_recording = false;
                     self.closing_mic = false;
                     self.duplex.active = false;
                     self.duplex.open = false;
@@ -366,18 +365,34 @@ impl Output {
 }
 
 impl CarManager {
-    pub(crate) fn call_changed(&self, selection: Option<CallSelection>) {
+    // The CH3 probe owns the call route until OpenLife releases it.
+    pub(crate) fn admitted_call_mode(&self) -> Option<CallMode> {
+        let state = self.arbiter().voice();
+        if state.probe.is_some() {
+            return Some(CallMode::MediaMic);
+        }
+        state
+            .calls
+            .turns
+            .front()
+            .and_then(|turn| turn.override_mode)
+    }
+
+    pub(crate) fn call_changed(&self, selection: Option<CallMode>) -> bool {
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
         if let Some(probe) = &mut state.probe {
             probe.call_changed(selection);
             arbiter.wake();
-            return;
+            return true;
         }
+        // The profile can select the same route as a manual override.
+        // Report the source captured at call input, even after a settings change.
+        let turn = state.calls.turns.front_mut().expect("current call");
+        let overridden = turn.override_mode.is_some();
         if let Some(selection) = selection {
-            let turn = state.calls.turns.front_mut().expect("MD accepted call");
             if turn.stage == Stage::Starting {
-                turn.stage = Stage::Active(selection.mode);
+                turn.stage = Stage::Active(selection);
             }
         } else {
             let turn = state.calls.turns.pop_front().expect("MD released call");
@@ -387,6 +402,7 @@ impl CarManager {
         }
         arbiter.media().blocked = state.calls.blocks();
         arbiter.wake();
+        overridden
     }
 
     // The main loop stops driving audio while it polls this future and the

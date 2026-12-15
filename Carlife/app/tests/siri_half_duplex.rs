@@ -300,8 +300,24 @@ async fn ch4_reply_reopens_after_empty_first_segment_but_not_after_cancellation(
         pcm.write(&[1024; 320]);
         answer.on_event(AudioPlayerEvent::Start);
         h.drive();
+        // The empty first segment has no TTS END on the wire. Run the
+        // arbiter again on the turn-release callback, as the session does.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while h.link.arbiter().voice().ending_assistant {
+                h.link.arbiter().changed().await;
+                h.drive();
+            }
+        })
+        .await
+        .expect("empty assistant turn released");
+        h.drive();
         if cancelled {
             assert!(!h.link.owns_voice(SIRI));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), h.peer.expect(id::NAVI_TTS_INIT))
+                    .await
+                    .is_err()
+            );
         } else {
             h.peer.expect(id::NAVI_TTS_INIT).await;
             assert_eq!(h.peer.expect(id::NAVI_TTS_DATA).await.body, 1024i16.to_le_bytes().repeat(320));
@@ -406,3 +422,54 @@ mod duplex_ch5;
 
 #[path = "siri_ch4_tail.rs"]
 mod siri_ch4_tail;
+
+#[tokio::test]
+async fn diagnostic_capture_yields_to_single_siri_listen_edge() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.link.begin_diagnostic_capture().unwrap();
+    h.drive();
+    h.peer.expect(id::MIC_RECOG_START).await;
+    h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+    h.mode(Listen);
+    h.link.speech_microphone(5, Some(&mut [0; 160]));
+    h.drive();
+    assert!(h.link.check_diagnostic_capture().is_err());
+    h.link.stop_diagnostic_capture();
+    assert!(h.link.release_voice(DIAGNOSTIC_VOICE));
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+    h.peer.expect(id::MODULE_STATUS).await;
+    h.drive();
+    h.peer.expect(id::MIC_RECOG_START).await;
+    assert!(h.link.owns_voice(SIRI));
+}
+
+#[tokio::test]
+async fn half_duplex_reopen_drains_previous_padded_tail_before_new_reply() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.listen(5).await;
+    h.reply().await;
+    for _ in 0..8 {
+        h.link
+            .send_command(HostCommand::Navigation(openlife_md::HostNavigation::SourceChanged))
+            .unwrap();
+    }
+    h.link.push_speech(5, &[41; 80]);
+    h.link.stop_speech(5, true);
+    h.drive();
+    h.link.open_speech(1, 6, PcmFormat::MICROPHONE);
+    h.link.push_speech(6, &[42; 320]);
+    h.link.stop_speech(6, true);
+    tokio::task::yield_now().await;
+    h.drive();
+    let tail = h.peer.expect(id::VR_DATA).await;
+    assert_eq!(&tail.body[..160], 41i16.to_le_bytes().repeat(80));
+    assert!(tail.body[160..].iter().all(|v| *v == 0));
+    h.peer.expect(id::VR_STOP).await;
+    h.drive();
+    h.peer.expect(id::VR_INIT).await;
+    let second = h.peer.expect(id::VR_DATA).await;
+    assert_eq!(second.timestamp_ms, Some(0));
+    assert_eq!(second.body, 42i16.to_le_bytes().repeat(320));
+    h.peer.expect(id::VR_STOP).await;
+}

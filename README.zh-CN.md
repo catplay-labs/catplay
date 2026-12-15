@@ -54,6 +54,6 @@
 ## 致谢
 
 * CatPlay 与 Carplay2Air 由 [catplay-labs 及贡献者](https://github.com/catplay-labs/catplay) 开发（本分支基于 `f348f3d`）。
-* P2L 依赖的 [OpenLife](https://github.com/kuailezhiyuan/openlife-rs)（当前锁定 `b186f17`）衍生自 [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl)。
+* P2L 依赖的 [OpenLife](https://github.com/kuailezhiyuan/openlife-rs)（当前锁定 `4be5561`）衍生自 [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl)。
 * 各组件来源与许可证详见 [来源与署名](Carlife/README.zh-CN.md#来源与署名)。
 * Based on [LIVI](https://github.com/f-io/LIVI) by Lasse Heitgres.

@@ -471,7 +471,7 @@ async fn diagnostics_forward_real_action_results_and_return_unattached_error() {
 }
 
 #[tokio::test]
-async fn audio_probes_and_cancel_forward_separate_actions_on_the_duplex_route() {
+async fn media_mic_and_cancel_forward_separate_actions_on_the_duplex_route() {
     async fn next_action(actions: &mut mpsc::Receiver<DiagnosticAction>) -> DiagnosticAction {
         timeout(Duration::from_secs(2), actions.recv())
             .await
@@ -481,33 +481,24 @@ async fn audio_probes_and_cancel_forward_separate_actions_on_the_duplex_route() 
     const PATH: &str = "/carlife/api/diag/ch4_ch5_duplex";
     let dir = TempDir::new();
     let (state, mut actions, _) = state(dir.0.join("config.toml"));
-    for (name, expected) in [
-        ("release_vr", AudioProbe::ReleaseVr),
-        ("tts_first", AudioProbe::TtsFirst),
-        ("media_mic", AudioProbe::MediaMic),
-    ] {
-        let probe = tokio::spawn(exchange(
-            state.clone(),
-            request("POST", PATH, Some(&json!({"mode":name,"probe_id":"test-1"}))),
-        ));
-        let DiagnosticAction::AudioProbe { mode, probe_id, reply } = next_action(&mut actions).await else {
-            panic!("expected audio probe");
-        };
-        assert_eq!(mode, expected);
-        assert_eq!(probe_id, "test-1");
-        reply
-            .send(Ok(json!({"mode":mode,"written_packets":42})))
-            .unwrap();
-        let response = probe.await.unwrap();
-        assert_eq!(status(&response), 200);
-        assert_eq!(value(&response), json!({"mode":name,"written_packets":42}));
-    }
-
     let post = |mode: &str, id: &str| {
         let body = json!({"mode":mode,"probe_id":id});
         tokio::spawn(exchange(state.clone(), request("POST", PATH, Some(&body))))
     };
-    let probe = post("tts_first", "current");
+    let probe = post("media_mic", "test-1");
+    let DiagnosticAction::AudioProbe { mode, probe_id, reply } = next_action(&mut actions).await else {
+        panic!("expected audio probe");
+    };
+    assert_eq!(mode, AudioProbe::MediaMic);
+    assert_eq!(probe_id, "test-1");
+    reply
+        .send(Ok(json!({"mode":mode,"written_packets":42})))
+        .unwrap();
+    let response = probe.await.unwrap();
+    assert_eq!(status(&response), 200);
+    assert_eq!(value(&response), json!({"mode":"media_mic","written_packets":42}));
+
+    let probe = post("media_mic", "current");
     let DiagnosticAction::AudioProbe {
         probe_id, reply: running, ..
     } = next_action(&mut actions).await
@@ -548,6 +539,8 @@ async fn invalid_probe_requests_never_start_a_hardware_test() {
     let dir = TempDir::new();
     let (state, mut actions, _) = state(dir.0.join("config.toml"));
     for body in [
+        json!({"mode":"release_vr","probe_id":"id"}),
+        json!({"mode":"tts_first","probe_id":"id"}),
         json!({"mode":"unknown","probe_id":"id"}),
         json!({"mode":null,"probe_id":"id"}),
         json!({"mode":{"media_mic":null},"probe_id":"id"}),
@@ -556,12 +549,12 @@ async fn invalid_probe_requests_never_start_a_hardware_test() {
         json!({"probe_id":"id"}),
         json!({"mode":"media_mic"}),
         json!({"mode":"cancel"}),
-        json!({"mode":"release_vr","probe_id":null}),
-        json!({"mode":"tts_first","probe_id":1}),
+        json!({"mode":"media_mic","probe_id":null}),
+        json!({"mode":"media_mic","probe_id":1}),
         json!({"mode":"cancel","probe_id":""}),
         json!({"mode":"media_mic","probe_id":"  "}),
         json!({"mode":"cancel","probe_id":"x".repeat(65)}),
-        json!({"other":"tts_first"}),
+        json!({"other":"media_mic"}),
         json!([]),
     ] {
         let result = exchange(state.clone(), request("POST", "/carlife/api/diag/ch4_ch5_duplex", Some(&body))).await;

@@ -469,25 +469,27 @@ async function hardwareHarness(diagnostic) {
   await h.settle();
   return h;
 }
-function probeResult(mode,phases) {
-  return {mode,tone_hz:1000,tone_ms:3000,queued_packets:150,written_packets:149,peer_playback_confirmed:false,phases};
+function probeResult(phases) {
+  return {mode:'media_mic',tone_hz:1000,tone_ms:3000,queued_packets:150,written_packets:149,peer_playback_confirmed:false,phases};
 }
-function phase(name,rms) {
-  return {phase:name,observation_ms:1234,last_pcm_ms:rms===null?null:1200,ch5_packets:rms===null?0:32,ch5_bytes:rms===null?0:20480,ch5_rms_s16:rms};
+function phase(rms) {
+  return {phase:'media_mic',observation_ms:1234,last_pcm_ms:rms===null?null:1200,ch5_packets:rms===null?0:32,ch5_bytes:rms===null?0:20480,ch5_rms_s16:rms};
 }
-test('each audio probe shows measured phases and leaves the playback judgement to the listener',async()=>{
+test('media and mic test shows CH5 measurements and leaves playback judgement to the listener',async()=>{
   const results = [
-    ['release-vr',probeResult('release_vr',[phase('before_vr_idle',0),phase('after_vr_idle',4.25001234)]),/释放 VR 前.*样本全零.*释放 VR 后.*RMS 4\.25（有非零样本）/s],
-    ['tts-first',probeResult('tts_first',[phase('before_mic',null),phase('after_mic',0)]),/开麦前.*0 包 \/ 0 字节\nRMS —（无包）.*开麦后.*RMS 0（样本全零）/s],
-    ['media-mic',probeResult('media_mic',[phase('media_mic',0.001)]),/CH3 媒体与 CH5 收音.*RMS 0.001（有非零样本）/s]
+    [null,/CH5 0 包 \/ 0 字节\nRMS —（无包）\n最后一包 PCM · —/],
+    [0,/RMS 0（样本全零）/],
+    [4.25001234,/RMS 4\.25（有非零样本）/],
+    [0.001,/RMS 0\.001（有非零样本）/]
   ];
-  let result;
-  const h = await hardwareHarness(()=>reply(result));
+  let data;
+  const h = await hardwareHarness(()=>reply(data));
   const byId = h.doc.getElementById;
+  assert.deepEqual(h.doc.querySelectorAll('[data-probe]').map(button=>button.dataset.probe),['media_mic']);
   const probeIds = new Set();
-  for (const [id,data,expected] of results) {
-    result = data;
-    await byId(id).click();
+  for (const [rms,expected] of results) {
+    data = probeResult([phase(rms)]);
+    await byId('media-mic').click();
     const [url,options] = h.calls.at(-1);
     assert.equal(url,probePath);
     assert.equal(options.method,'POST');
@@ -499,10 +501,12 @@ test('each audio probe shows measured phases and leaves the playback judgement t
     probeIds.add(body.probe_id);
     const summary = byId('hardware-result').textContent;
     assert.match(summary,expected);
-    assert.match(summary,/观察 1234 ms\nCH5 32 包 \/ 20480 字节/);
-    assert.match(summary,/最后一包 PCM · 距本阶段开始 1200 ms/);
-    if (data.mode==='tts_first') assert.match(summary,/开麦前.*最后一包 PCM · —.*开麦后/s);
-    assert.match(summary,/1000 Hz · 3000 ms.*已入队 150 包，已写出 149 包.*以车内试听为准/s);
+    assert.match(summary,/CH3 媒体与 CH5 收音 · 观察 1234 ms/);
+    if (rms!==null) {
+      assert.match(summary,/CH5 32 包 \/ 20480 字节/);
+      assert.match(summary,/最后一包 PCM · 距本阶段开始 1200 ms/);
+    }
+    assert.match(summary,/CH3 测试音 1000 Hz · 3000 ms.*已入队 150 包，已写出 149 包.*以车内试听为准/s);
     assert.deepEqual(JSON.parse(byId('hardware-raw').textContent),data);
     assert.equal(byId('cancel-probe').hidden,true);
   }
@@ -516,7 +520,7 @@ test('stop is exclusive to probes, retries failed requests and waits for the ori
   });
   const byId=h.doc.getElementById, stop=byId('cancel-probe');
   assert.equal(stop.hidden,true);
-  const pending=byId('tts-first').click();
+  const pending=byId('media-mic').click();
   await h.timers.find(t=>t.ms===2000).callback();
   assert.equal(stop.hidden,false);
   assert.equal(stop.disabled,false);
@@ -535,7 +539,7 @@ test('stop is exclusive to probes, retries failed requests and waits for the ori
   const calls=h.calls.filter(([url])=>url===probePath);
   const {probe_id}=JSON.parse(calls[0][1].body);
   assert.match(probe_id,/^[a-f0-9]{32}$/);
-  assert.deepEqual(calls.map(([,o])=>JSON.parse(o.body)),[{mode:'tts_first',probe_id},{mode:'cancel',probe_id},{mode:'cancel',probe_id}]);
+  assert.deepEqual(calls.map(([,o])=>JSON.parse(o.body)),[{mode:'media_mic',probe_id},{mode:'cancel',probe_id},{mode:'cancel',probe_id}]);
   assert.ok(calls.every(([,o])=>o.method==='POST'&&o.headers['X-P2L-Control']==='1'));
   assert.equal(calls[0][1].signal.aborted,false);
   finish(reply('probe interrupted',409));
@@ -568,7 +572,7 @@ test('an unconfirmed stop never masks the original failure, even when the stop r
     const h=await hardwareHarness((url,options)=>JSON.parse(options.body).mode==='cancel'
       ? new Promise(resolve=>{acknowledge=resolve;}) : reply('CH5 unavailable',409));
     const byId=h.doc.getElementById;
-    const pending=byId('release-vr').click();
+    const pending=byId('media-mic').click();
     const stop=byId('cancel-probe').click();
     await h.settle();
     acknowledge(response);
@@ -587,20 +591,20 @@ test('a late stop acknowledgement cannot overwrite the result or affect the next
   const byId=h.doc.getElementById;
   const pending=byId('media-mic').click();
   const stop=byId('cancel-probe').click();
-  finish(reply(probeResult('media_mic',[phase('media_mic',33)])));
+  finish(reply(probeResult([phase(33)])));
   await h.settle();
   assert.equal(byId('cancel-probe').hidden,true);
-  assert.equal(byId('release-vr').disabled,true);
+  assert.equal(byId('media-mic').disabled,true);
   acknowledge(reply({stop_requested:true}));
   await Promise.all([pending,stop]);
   assert.match(byId('hardware-result').textContent,/RMS 33/);
-  assert.equal(byId('release-vr').disabled,false);
+  assert.equal(byId('media-mic').disabled,false);
 });
 test('probe conflicts and invalid statistics are visible and never reported as silence or cancellation',async()=>{
   let response;
   const h=await hardwareHarness(()=>response);
   const byId=h.doc.getElementById;
-  for (response of [reply('busy',409),reply(probeResult('media_mic',[])),reply(probeResult('media_mic',[phase('media_mic','0')]))]) {
+  for (response of [reply('busy',409),reply(probeResult([])),reply(probeResult([phase('0')]))]) {
     await byId('media-mic').click();
     assert.match(byId('hardware-result').textContent,/测试失败/);
     assert.doesNotMatch(byId('hardware-result').textContent,/已中断|样本全零|无包/);

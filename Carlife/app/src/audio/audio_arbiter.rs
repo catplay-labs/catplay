@@ -3,7 +3,7 @@
 mod call;
 mod duplex;
 mod probe;
-use super::{AudioMetrics, Role, audio_proxy::Player};
+use super::{AudioMetrics, Role, audio_proxy::Player, pcm::AssistantWriter};
 use crate::{
     AppResult,
     config::{Config, SiriReplyChannel},
@@ -15,8 +15,8 @@ use call::Calls;
 use catplay_carplay::modes::{EntityEnum, SpeechMode, SpeechState};
 use crossbeam_queue::ArrayQueue;
 use duplex::Duplex;
-use lycarplay_carlife_audio::{MicrophoneInput, PcmError, PcmFormat, PcmWriter, Role as PcmRole};
-use openlife_md::{AssistantCommand, AudioCommand, CallCommand, CallMode, CallSelection, HostCommand, Media as Music, Navi, VrStatus};
+use lycarplay_carlife_audio::{MicrophoneInput, PcmFormat, PcmWriter, Role as PcmRole};
+use openlife_md::{AssistantCommand, CallCommand, CallMode, HostCommand, Media as Music, Navi};
 use serde_json::json;
 use std::{
     collections::VecDeque,
@@ -209,13 +209,15 @@ struct Voice {
     phase: Phase,
     listen_epoch: u64,
     session_epoch: u64,
-    writer: Option<PcmWriter>,
+    writer: Option<AssistantWriter>,
+    previous: Option<(Stream, Option<AssistantWriter>)>,
     assistant: Phase,
-    module_running: bool,
+    external_recording: bool,
     recording: bool,
     microphone_active: bool,
     prompt_active: bool,
-    prompt: bool,
+    ending_assistant: bool,
+    assistant_releases: u64,
     releasing: bool,
     releases: u64,
     idle_packets: u64,
@@ -301,7 +303,7 @@ impl AudioArbiter {
             return Ok(());
         }
         if stream.direct_vr(link) {
-            if state.external_mic() || state.calls.blocks() {
+            if state.requests != 0 || state.calls.blocks() {
                 player.discard();
             } else if player.readable() != 0 {
                 player.consume(false, |samples| state.duplex.push(link, stream, samples));
@@ -437,6 +439,7 @@ impl CarManager {
             listen_epoch: state.listen_epoch + 1,
             session_epoch: state.session_epoch + 1,
             releases: state.releases,
+            assistant_releases: state.assistant_releases,
             idle_packets: state.idle_packets,
             ..Default::default()
         };
@@ -453,11 +456,16 @@ impl CarManager {
         state.prompt_active = prompt_active;
         self.arbiter().wake();
     }
+    // A TTS reply may release the VR module mid-turn. Only MD's final
+    // assistant callback completes a requested assistant shutdown.
+    pub(crate) fn assistant_released(&self) {
+        let mut state = self.arbiter().voice();
+        state.assistant_releases += 1;
+        state.ending_assistant = false;
+        self.arbiter().wake();
+    }
     pub(crate) fn voice_released(&self) {
         let mut state = self.arbiter().voice();
-        if let Some(probe) = &mut state.probe {
-            probe.idle_written();
-        }
         state.releases += 1;
         state.releasing = false;
         self.arbiter().wake();
@@ -518,7 +526,7 @@ impl CarManager {
         if state.probe.is_some() || state.owner != 0 || state.phase != Phase::Waiting || state.calls.blocks() || state.duplex.busy() {
             return Err("CarLife diagnostic busy: a voice session is active".into());
         }
-        if state.wants_mic() || state.microphone_active || state.module_running || state.releasing {
+        if state.wants_mic() || state.microphone_active || state.external_recording || state.releasing || state.ending_assistant {
             return Err("CarLife diagnostic busy: microphone is in use or releasing".into());
         }
         while arbiter.mic_capture.pop().is_some() {}
@@ -530,7 +538,12 @@ impl CarManager {
     }
     pub(crate) fn check_diagnostic_capture(&self) -> AppResult<()> {
         let state = self.arbiter().voice();
-        if state.owner != DIAGNOSTIC_VOICE || state.requests != 0 || state.calls.blocks() {
+        if state.owner != DIAGNOSTIC_VOICE
+            || state.requests != 0
+            || state.calls.blocks()
+            || state.phase != Phase::Waiting
+            || state.duplex.playing()
+        {
             return Err("CarLife diagnostic interrupted by a phone voice/microphone session".into());
         }
         Ok(())
@@ -582,9 +595,27 @@ impl CarManager {
             return;
         }
         let resume_reply = state.resume_reply;
-        if !state.duplex.stopped() {
-            state.cancel(self);
+        if resume_reply
+            && state
+                .stream
+                .as_ref()
+                .is_some_and(|stream| stream.stopped && !stream.duplex)
+        {
+            // Keep one completed segment ahead of the replacement player.
+            if state.previous.is_none() {
+                state.previous = Some((state.stream.take().expect("completed reply"), state.writer.take()));
+            } else {
+                state.discard_current(self);
+            }
+        } else {
+            if state.assistant == Phase::Reply {
+                state.closing_mic = true;
+            }
+            if !state.duplex.stopped() {
+                state.cancel(self);
+            }
         }
+        state.resume_reply = false;
         state.stream = Some(Stream {
             id,
             format,
@@ -725,7 +756,7 @@ impl CarManager {
         let mut state = self.arbiter().voice();
         state.retry = None;
         state.expire_ch4_tail();
-        if !self.ready() || state.releasing {
+        if !self.ready() || state.releasing || state.ending_assistant {
             return Ok(());
         }
         match state.drive(self) {
@@ -755,42 +786,33 @@ impl CarManager {
             }
         }
         self.shutdown_call(&handle).await?;
-        let (before, releasing, assistant, module, playback, recording) = {
+        let (assistant, before, command) = {
             let state = self.arbiter().voice();
-            (
-                state.releases,
-                state.releasing,
-                state.assistant,
-                state.module_running,
-                state.duplex.open,
-                state.recording,
-            )
-        };
-        if !releasing {
-            if assistant != Phase::Waiting {
-                handle
-                    .send(HostCommand::Assistant(AssistantCommand::End))
-                    .await?;
-            } else if module {
-                if playback {
-                    handle
-                        .send(HostCommand::Audio(AudioCommand::VrStop))
-                        .await?;
-                }
-                if recording {
-                    handle
-                        .send(HostCommand::Audio(AudioCommand::MicEnd))
-                        .await?;
-                }
-                handle
-                    .send(HostCommand::Audio(AudioCommand::ReportVrModule(VrStatus::Idle)))
-                    .await?;
+            if state.ending_assistant || state.assistant != Phase::Waiting || state.duplex.active {
+                (
+                    true,
+                    state.assistant_releases,
+                    (!state.ending_assistant).then_some(HostCommand::Assistant(AssistantCommand::End)),
+                )
+            } else if state.releasing || state.external_recording {
+                (false, state.releases, (!state.releasing).then_some(HostCommand::Microphone(false)))
             } else {
                 return Ok(());
             }
+        };
+        if let Some(cmd) = command {
+            handle.send(cmd).await?;
         }
-        while self.voice_releases() == before || self.microphone_active() {
-            self.arbiter().changed.notified().await;
+        loop {
+            let notified = self.arbiter().changed.notified();
+            {
+                let state = self.arbiter().voice();
+                let completed = if assistant { state.assistant_releases } else { state.releases };
+                if completed != before && !state.microphone_active {
+                    break;
+                }
+            }
+            notified.await;
         }
         Ok(())
     }
@@ -849,7 +871,7 @@ impl<'a> RecorderRequest<'a> {
             return self.link.call_microphone(self.phone, samples);
         }
         let state = self.link.arbiter().voice();
-        if state.phone == Some(self.phone) && state.module_running && state.capturing() {
+        if state.phone == Some(self.phone) && state.external_recording && state.capturing() {
             self.link.microphone().fill(samples);
             return true;
         }
@@ -887,7 +909,7 @@ impl Voice {
         self.phase = Phase::Listen;
     }
     fn retire_microphone(&mut self, arbiter: &AudioArbiter) {
-        self.closing_mic |= self.recording || self.module_running || self.assistant != Phase::Waiting;
+        self.closing_mic |= self.external_recording || self.assistant != Phase::Waiting || self.duplex.active;
         arbiter.microphone.clear();
     }
     fn external_mic(&self) -> bool {
@@ -917,7 +939,12 @@ impl Voice {
             }
     }
     fn blocks_voice(&self) -> bool {
-        self.phase != Phase::Waiting || self.releasing || self.owner == SIRI || self.calls.blocks() || self.duplex.busy()
+        self.phase != Phase::Waiting
+            || self.releasing
+            || self.ending_assistant
+            || self.owner == SIRI
+            || self.calls.blocks()
+            || self.duplex.busy()
     }
     fn end_prompt(&mut self, link: &CarManager) {
         if self.owner != 0 && self.owner != SIRI {
@@ -945,22 +972,27 @@ impl Voice {
         if self.duplex.playing() {
             self.duplex.discard(link);
         }
+        if let Some((stream, writer)) = self.previous.take() {
+            let n = stream.pcm.len() + writer.map_or(0, |w| w.buffered_samples());
+            link.audio(Role::Speech)
+                .dropped
+                .fetch_add(n as u64, Ordering::Relaxed);
+        }
+        self.discard_current(link);
+        self.phase = Phase::Waiting;
+    }
+    fn discard_current(&mut self, link: &CarManager) {
         let mut dropped = 0;
         if let Some(stream) = &mut self.stream {
             dropped += stream.pcm.len();
             stream.pcm.clear();
         }
         if let Some(writer) = self.writer.take() {
-            dropped += writer.stats().buffered_samples;
+            dropped += writer.buffered_samples();
         }
         link.audio(Role::Speech)
             .dropped
             .fetch_add(dropped as u64, Ordering::Relaxed);
-        self.phase = Phase::Waiting;
-        if self.prompt {
-            link.sink().navi(Navi::Ended);
-            self.prompt = false;
-        }
     }
 
     fn push(&mut self, link: &CarManager, id: u64, samples: &[i16]) {
@@ -969,8 +1001,14 @@ impl Voice {
             && let Some(stream) = self.stream.as_mut().filter(|s| s.id == id && !s.stopped)
         {
             if stream.duplex {
-                let playback = Playback::new(self.phone.expect("active speech phone"), id, Role::Speech, stream.format);
-                if self.phase != Phase::Waiting && !self.external_mic() {
+                let playback = Playback {
+                    phone: self.phone.expect("active speech phone"),
+                    id,
+                    role: Role::Speech,
+                    format: stream.format,
+                    duplex_speech: true,
+                };
+                if self.phase != Phase::Waiting && self.requests == 0 {
                     self.duplex.push(link, playback, samples);
                     return;
                 }
@@ -1011,42 +1049,62 @@ impl Voice {
             .fetch_add(dropped as u64, Ordering::Relaxed);
     }
 
-    // Commit each transition only after admission to the OpenLife command FIFO.
-    fn assistant(&mut self, link: &CarManager, next: Phase) -> AppResult<()> {
-        if self.assistant == next {
-            return Ok(());
-        }
-        link.send_command(HostCommand::Assistant(match next {
-            Phase::Listen => AssistantCommand::Listen,
-            Phase::Reply => AssistantCommand::Reply,
-            Phase::Waiting => AssistantCommand::End,
-        }))?;
-        self.assistant = next;
-        self.recording = next == Phase::Listen;
-        if !self.recording {
-            link.microphone().clear();
-        }
-        self.releasing = next == Phase::Waiting;
+    fn start_assistant(&mut self, link: &CarManager, microphone: bool) -> AppResult<()> {
+        link.send_command(HostCommand::Assistant(AssistantCommand::Start { microphone }))?;
+        self.recording = microphone;
         Ok(())
     }
-    fn record(&mut self, link: &CarManager, active: bool, mic: bool) -> AppResult<()> {
-        if !mic && self.recording {
-            link.send_command(HostCommand::Audio(AudioCommand::MicEnd))?;
+
+    fn end_assistant(&mut self, link: &CarManager) -> AppResult<()> {
+        if self.assistant != Phase::Waiting || self.duplex.active {
+            link.send_command(HostCommand::Assistant(AssistantCommand::End))?;
+            self.assistant = Phase::Waiting;
+            self.duplex.active = false;
+            self.duplex.open = false;
+            self.ending_assistant = true;
             self.recording = false;
             link.microphone().clear();
         }
-        if self.module_running != active {
-            link.send_command(HostCommand::Audio(AudioCommand::ReportVrModule(if active {
-                VrStatus::Running
-            } else {
-                VrStatus::Idle
-            })))?;
-            self.module_running = active;
-            self.releasing = !active;
+        Ok(())
+    }
+
+    fn assistant(&mut self, link: &CarManager, next: Phase) -> AppResult<()> {
+        if next == Phase::Waiting {
+            return self.end_assistant(link);
         }
-        if mic && !self.recording {
-            link.send_command(HostCommand::Audio(AudioCommand::MicStart))?;
+        if self.assistant == Phase::Waiting {
+            self.start_assistant(link, next == Phase::Listen)?;
+            // Start and Reply can be separated by FIFO backpressure.
+            self.assistant = Phase::Listen;
+        }
+        if next == Phase::Listen && !self.recording {
+            link.send_command(HostCommand::Assistant(AssistantCommand::Microphone(true)))?;
             self.recording = true;
+        } else if next == Phase::Reply && self.assistant != Phase::Reply {
+            let reply = if link.config().siri_reply_channel == SiriReplyChannel::Ch4 {
+                AssistantCommand::ReplyAt {
+                    rate: link.config().ch4_sample_rate,
+                }
+            } else {
+                AssistantCommand::Reply
+            };
+            link.send_command(HostCommand::Assistant(reply))?;
+            self.recording = false;
+            link.microphone().clear();
+        }
+        self.assistant = next;
+        Ok(())
+    }
+
+    fn record(&mut self, link: &CarManager, active: bool) -> AppResult<()> {
+        if active != self.external_recording {
+            link.send_command(HostCommand::Microphone(active))?;
+            self.external_recording = active;
+            self.recording = active;
+            if !active {
+                self.releasing = true;
+                link.microphone().clear();
+            }
         }
         Ok(())
     }
@@ -1062,17 +1120,18 @@ impl Voice {
             }
         }
         if self.closing_mic {
-            self.duplex.stop(link)?;
-            if self.assistant != Phase::Waiting {
-                self.assistant(link, Phase::Waiting)?;
-            } else {
-                self.record(link, false, false)?;
-            }
-            self.duplex.active = false;
+            self.end_assistant(link)?;
+            self.record(link, false)?;
             self.closing_mic = false;
-            if !self.releasing {
-                link.arbiter().wake();
+            if self.owner == SIRI {
+                self.owner = 0;
             }
+            link.arbiter().wake();
+            return Ok(());
+        }
+        // DiagnosticCapture checks this same intent and drops its writer
+        // and microphone before we take over. Keep the phone's single edge.
+        if self.owner == DIAGNOSTIC_VOICE && (self.phase != Phase::Waiting || self.duplex.playing()) {
             return Ok(());
         }
         let external = self.external_mic();
@@ -1084,68 +1143,75 @@ impl Voice {
         }
         let target = negotiated && self.duplex_target(link);
         if self.duplex.active && !target {
-            self.duplex.stop(link)?;
-            self.record(link, false, false)?;
-            self.duplex.active = false;
-            link.arbiter().wake();
+            self.end_assistant(link)?;
+            return Ok(());
+        }
+        if self.external_recording && (!negotiated || !external) {
+            self.record(link, false)?;
             return Ok(());
         }
         if target {
-            if self.owner == SIRI {
-                self.assistant(link, Phase::Waiting)?;
-                self.owner = 0;
-                if self.releasing {
-                    return Ok(());
-                }
-            }
-            if self.module_running && !self.duplex.active {
-                self.record(link, false, false)?;
-                return Ok(());
-            }
             return self.drive_duplex(link);
         }
-        if self.module_running && (!negotiated || !external) {
-            self.record(link, false, false)?;
-            return Ok(());
-        }
         if self.phase != Phase::Waiting && self.owner != SIRI && link.config().siri_reply_channel != SiriReplyChannel::Ch5Duplex {
-            if self.owner == DIAGNOSTIC_VOICE {
-                self.cancel(link);
-            } else {
-                self.end_prompt(link);
-                self.owner = SIRI;
-            }
+            self.end_prompt(link);
+            self.owner = SIRI;
         }
         if self.owner == SIRI {
             let target = if !negotiated {
                 Phase::Waiting
             } else if self.listening() {
                 Phase::Listen
-            } else if self.phase == Phase::Reply && link.config().siri_reply_channel == SiriReplyChannel::Ch5 {
+            } else if self.phase == Phase::Reply {
                 Phase::Reply
             } else {
                 Phase::Waiting
             };
-            if target != Phase::Waiting && self.prompt_active {
+            if target != Phase::Waiting && self.assistant == Phase::Waiting && self.prompt_active {
                 return Ok(());
             }
             self.assistant(link, target)?;
             if self.phase == Phase::Waiting {
                 self.owner = 0;
             }
-            if self.releasing {
+            if self.ending_assistant {
                 return Ok(());
             }
             if negotiated && self.owner == SIRI && self.phase == Phase::Reply {
-                return self.drain_reply(link, target == Phase::Reply);
+                self.drain_reply(link)?;
+                if self.phase == Phase::Waiting {
+                    self.end_assistant(link)?;
+                    self.owner = 0;
+                }
+                return Ok(());
             }
         }
         if self.owner != SIRI && negotiated {
-            self.record(link, external, external)?;
+            self.record(link, external)?;
         }
         Ok(())
     }
-    fn drain_reply(&mut self, link: &CarManager, reply: bool) -> AppResult<()> {
+    fn drain_reply(&mut self, link: &CarManager) -> AppResult<()> {
+        if let Some((stream, writer)) = &mut self.previous {
+            if writer.is_none() {
+                *writer = Some(link.assistant_writer(stream.format)?);
+            }
+            if drain_pcm(
+                link,
+                Role::Speech,
+                writer.as_mut().expect("previous writer"),
+                &mut stream.pcm,
+                stream.format,
+                true,
+                &mut self.retry,
+            )? {
+                link.send_command(HostCommand::Assistant(AssistantCommand::ReplyEnded))?;
+                self.previous = None;
+                self.assistant = Phase::Listen;
+                link.arbiter().wake();
+            }
+            return Ok(());
+        }
         if self.writer.is_none() {
             let stream = self.stream.as_ref().expect("active speech stream");
             if stream.pcm.is_empty() {
@@ -1156,9 +1222,7 @@ impl Voice {
                 }
                 return Ok(());
             }
-            let role = if reply { PcmRole::Vr } else { PcmRole::Voice };
-            self.writer = Some(link.pcm_writer(role, stream.format)?);
-            self.prompt = !reply;
+            self.writer = Some(link.assistant_writer(stream.format)?);
         }
         let stream = self.stream.as_mut().expect("reply stream");
         let writer = self.writer.as_mut().expect("reply writer");
@@ -1172,7 +1236,6 @@ impl Voice {
             &mut self.retry,
         )? {
             self.writer = None;
-            self.prompt = false;
             self.stream = None;
             self.phase = Phase::Waiting;
             link.arbiter().wake();
@@ -1181,37 +1244,36 @@ impl Voice {
     }
 }
 
-// Leave FIFO space for control edges. A rejected push consumes the input,
-// whereas a rejected finish retains its tail and must be retried.
+// Bound work per tick so control edges can still make progress.
 fn drain_pcm(
     link: &CarManager,
     role: Role,
-    writer: &mut PcmWriter,
+    writer: &mut AssistantWriter,
     pcm: &mut VecDeque<i16>,
     format: PcmFormat,
     stopped: bool,
     retry: &mut Option<Instant>,
 ) -> AppResult<bool> {
-    let mut pressure = |error: PcmError| -> AppResult<bool> {
-        if !error.full() {
-            return Err(error.into());
+    let mut flush = |writer: &mut AssistantWriter| -> AppResult<bool> {
+        let ready = writer.flush(link, role)?;
+        if !ready {
+            *retry = Some(Instant::now() + Duration::from_millis(5));
         }
-        link.account(role, error.report());
-        *retry = Some(Instant::now() + Duration::from_millis(5));
-        log::debug!("CarLife {role:?} PCM queue pressure: {error:#?}");
-        Ok(false)
+        Ok(ready)
     };
+    if !flush(writer)? {
+        return Ok(false);
+    }
     let packet = format.bytes_for_ms(20) / 2;
     for _ in 0..2 {
         if pcm.is_empty() {
             break;
         }
         let n = packet.min(pcm.len());
-        let result = writer.push(&pcm.make_contiguous()[..n]);
+        writer.writer.push(&pcm.make_contiguous()[..n])?;
         pcm.drain(..n);
-        match result {
-            Ok(report) => link.account(role, report),
-            Err(error) => return pressure(error),
+        if !flush(writer)? {
+            return Ok(false);
         }
     }
     if !pcm.is_empty() {
@@ -1221,12 +1283,15 @@ fn drain_pcm(
     if !stopped {
         return Ok(false);
     }
-    link.pad_split_frame(writer, role)?;
-    match writer.finish() {
-        Ok(report) => link.account(role, report),
-        Err(error) => return pressure(error),
+    if writer.writer.stats().partial_input_samples != 0 {
+        log::warn!("CarLife {role:?} ended with a split stereo frame, padding right channel with silence");
+        writer.writer.push(&[0])?;
     }
-    Ok(true)
+    let report = writer.writer.finish()?;
+    link.audio(role)
+        .padded
+        .fetch_add(report.padded_samples, Ordering::Relaxed);
+    flush(writer)
 }
 
 impl CarManager {

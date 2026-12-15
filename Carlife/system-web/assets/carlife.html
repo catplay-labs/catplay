@@ -46,14 +46,9 @@
 <section class="card"><h2>真实硬件测试</h2>
 <p class="hint">请停车并调低音量，连接 CarLife 后每次只运行一项。使用麦克风前请告知车内人员。</p>
 <div class="actions"><button id="duplex" data-hardware data-app disabled>CH4 / CH5 双向测试</button><button id="hud" class="secondary" data-hardware data-app disabled>发送 HUD 测试</button><button id="record" class="secondary" data-hardware data-app disabled>录制 5 秒 CH5 WAV</button></div>
-<h3 class="spaced">测试音与麦克风</h3>
-<p class="hint">请先暂停音乐。测试时请持续说话，留意能否听到 3 秒测试音。请保持页面打开，离开页面不会停止测试。</p>
-<dl><dt>释放 VR</dt><dd>开麦收到 CH5 音频后，只释放 VR，保持开麦，再发送 CH4 测试音。</dd>
-<dt>先发 CH4</dt><dd>先发送 CH4 测试音，约 1 秒后再开麦。</dd>
-<dt>CH3 媒体</dt><dd>发送 CH3 媒体测试音，同时用 CH5 收音。</dd></dl>
+<h3 class="spaced">CH3 媒体与 CH5 收音</h3>
+<p class="hint">请先暂停音乐。测试时请持续对着车机麦克风说话，留意能否听到 3 秒测试音。请保持页面打开，离开页面不会停止测试。</p>
 <div class="actions">
-<button id="release-vr" data-probe="release_vr" data-hardware data-app disabled>释放 VR</button>
-<button id="tts-first" data-probe="tts_first" data-hardware data-app disabled>先发 CH4</button>
 <button id="media-mic" data-probe="media_mic" data-hardware data-app disabled>CH3 媒体</button>
 <button id="cancel-probe" class="danger" hidden disabled>停止测试</button>
 </div>

@@ -43,7 +43,7 @@ async function main() {
           let finish;
           window.fetch=(url,options)=>url==='/carlife/api/diag/ch4_ch5_duplex'
             ? new Promise(resolve=>{finish=resolve;}) : fixtureFetch(url,options);
-          byId('release-vr').click();
+          byId('media-mic').click();
           const stop=byId('cancel-probe');
           const running={stopHeight:stop.getBoundingClientRect().height,enabled:!stop.disabled,width:document.documentElement.scrollWidth};
           const completed=new Promise(resolve=>{
@@ -51,11 +51,8 @@ async function main() {
             observer.observe(stop,{attributeFilter:['hidden']});
           });
           finish(new Response(JSON.stringify({
-            mode:'release_vr',tone_hz:1000,tone_ms:3000,queued_packets:150,written_packets:150,peer_playback_confirmed:false,
-            phases:[
-              {phase:'before_vr_idle',observation_ms:751,ch5_packets:37,ch5_bytes:23680,ch5_rms_s16:1234.567,last_pcm_ms:735},
-              {phase:'after_vr_idle',observation_ms:3002,ch5_packets:3,ch5_bytes:1920,ch5_rms_s16:0,last_pcm_ms:54}
-            ]
+            mode:'media_mic',tone_hz:1000,tone_ms:3000,queued_packets:150,written_packets:150,peer_playback_confirmed:false,
+            phases:[{phase:'media_mic',observation_ms:3002,ch5_packets:3,ch5_bytes:1920,ch5_rms_s16:0,last_pcm_ms:54}]
           })));
           window.fetch=fixtureFetch;
           await completed;
