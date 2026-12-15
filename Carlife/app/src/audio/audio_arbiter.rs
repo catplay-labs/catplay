@@ -2,6 +2,7 @@
 //! activity, and separately acknowledges the end of a voice turn.
 mod call;
 mod duplex;
+mod probe;
 use super::{AudioMetrics, Role, audio_proxy::Player};
 use crate::{
     AppResult,
@@ -35,6 +36,7 @@ pub(crate) struct AudioArbiter {
     metrics: [AudioMetrics; 5],
     pub(crate) diagnostic_stats: MicMeasurements,
     pub(crate) mic_capture: ArrayQueue<Bytes>,
+    probing: std::sync::atomic::AtomicBool,
     changed: Notify,
 }
 
@@ -47,6 +49,7 @@ impl AudioArbiter {
             metrics: std::array::from_fn(|_| AudioMetrics::default()),
             diagnostic_stats: MicMeasurements::default(),
             mic_capture: ArrayQueue::new(8),
+            probing: Default::default(),
             changed: Notify::new(),
         }
     }
@@ -60,7 +63,10 @@ impl AudioArbiter {
         self.changed.notify_one();
     }
     pub(crate) async fn changed(&self) {
-        let retry = self.voice().retry;
+        let retry = {
+            let voice = self.voice();
+            voice.retry.into_iter().chain(voice.ch4_tail_deadline).min()
+        };
         if let Some(deadline) = retry {
             tokio::select! {
                 _ = self.changed.notified() => (),
@@ -75,6 +81,9 @@ impl AudioArbiter {
 // Ordinary prompts share a priority-ordered CH4 FIFO. Diagnostic audio
 // yields to all phone prompts. Siri and calls have their own handoff rules.
 pub(crate) const DIAGNOSTIC_VOICE: u64 = u64::MAX & !7;
+// Bound a missing player Stop by the existing CH4 inactivity interval.
+// Continuous PCM extends the deadline, regardless of reply length.
+const CH4_TAIL_IDLE: Duration = Duration::from_millis(700);
 const SIRI: u64 = u64::MAX - 4;
 
 #[derive(Clone, Copy)]
@@ -117,6 +126,7 @@ impl Playback {
 struct Media {
     phone: Option<u64>,
     music: Option<u64>,
+    paused: bool,
     blocked: bool,
     playing: Option<(u64, PcmWriter)>,
     generation: u64,
@@ -142,6 +152,7 @@ impl Media {
             player.discard();
             return Ok(());
         }
+        self.paused = false;
         if let Some((id, writer)) = &mut self.playing
             && *id == stream.id
         {
@@ -185,6 +196,7 @@ struct Voice {
     owner: u64,
     prompt_writer: Option<(Role, PcmWriter)>,
     calls: Calls,
+    probe: Option<Box<probe::Probe>>,
     duplex: Duplex,
     requests: usize,
     diagnostic: bool,
@@ -192,6 +204,7 @@ struct Voice {
     mode: SpeechState,
     // MainAudio can reopen in the middle of one answer. Carry only the turn.
     resume_reply: bool,
+    ch4_tail_deadline: Option<Instant>,
     stream: Option<Stream>,
     phase: Phase,
     listen_epoch: u64,
@@ -210,6 +223,14 @@ struct Voice {
 }
 
 impl AudioArbiter {
+    // Pause retains the PCM writer. Only manual diagnostics need to distinguish
+    // it from an actively playing stream.
+    pub(super) fn note_media_pause(&self, stream: Playback) {
+        let mut media = self.media();
+        if media.phone == Some(stream.phone) && media.music == Some(stream.id) {
+            media.paused = true;
+        }
+    }
     pub(super) fn before_start(&self, link: &CarManager, stream: Playback, player: &mut Player) {
         if !link.ready() {
             player.discard();
@@ -231,7 +252,19 @@ impl AudioArbiter {
     }
     pub(super) fn play(&self, link: &CarManager, stream: Playback, player: &mut Player) -> AppResult<()> {
         if matches!(stream.role, Role::Media) {
-            return self.media().play(link, stream, player);
+            let mut media = self.media();
+            if link.probe_running() {
+                drop(media);
+                let mut state = self.voice();
+                if state.phone == Some(stream.phone)
+                    && let Some(probe) = &mut state.probe
+                {
+                    probe.hold(link, stream, player);
+                    return Ok(());
+                }
+                media = self.media();
+            }
+            return media.play(link, stream, player);
         }
         let mut state = self.voice();
         let epoch = if matches!(stream.role, Role::Telephony) {
@@ -243,6 +276,14 @@ impl AudioArbiter {
         if state.phone != Some(stream.phone) || !link.ready() {
             player.discard();
             return Ok(());
+        }
+        if let Some(probe) = &mut state.probe {
+            if !stream.duplex_speech && !stream.direct_vr(link) && !matches!(stream.role, Role::Telephony) {
+                probe.hold(link, stream, player);
+                return Ok(());
+            }
+            probe.interrupt("真实音频已抢占测试");
+            self.wake();
         }
         if stream.duplex_speech {
             let skip_gap = state.writer.is_none() && !state.duplex.open;
@@ -291,6 +332,12 @@ impl AudioArbiter {
         Ok(())
     }
     pub(super) fn finish(&self, link: &CarManager, stream: Playback, completed: bool) -> AppResult<()> {
+        if link.probe_running()
+            && let Some(probe) = &mut self.voice().probe
+            && probe.finish_prefix(link, stream, completed)
+        {
+            return Ok(());
+        }
         if stream.duplex_speech {
             link.stop_speech(stream.id, completed);
         } else if matches!(stream.role, Role::Media) {
@@ -335,6 +382,9 @@ impl CarManager {
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
         let mut media = arbiter.media();
+        if let Some(probe) = &mut state.probe {
+            probe.interrupt("手机连接已变更");
+        }
         if state.phone.is_some() {
             media.retire(self);
             state.calls.retire(self);
@@ -363,6 +413,11 @@ impl CarManager {
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
         arbiter.microphone.clear();
+        if let Some(mut probe) = state.probe.take() {
+            arbiter.probing.store(false, Ordering::Release);
+            probe.interrupt("车机连接已断开");
+            probe.report();
+        }
         // The phone may keep listening without sending another mode change.
         let resume_listen = state
             .stream
@@ -391,12 +446,18 @@ impl CarManager {
     }
     pub(crate) fn audio_state(&self, microphone_active: bool, prompt_active: bool) {
         let mut state = self.arbiter().voice();
+        if let Some(probe) = &mut state.probe {
+            probe.microphone(microphone_active);
+        }
         state.microphone_active = microphone_active;
         state.prompt_active = prompt_active;
         self.arbiter().wake();
     }
     pub(crate) fn voice_released(&self) {
         let mut state = self.arbiter().voice();
+        if let Some(probe) = &mut state.probe {
+            probe.idle_written();
+        }
         state.releases += 1;
         state.releasing = false;
         self.arbiter().wake();
@@ -428,6 +489,10 @@ impl CarManager {
     pub(crate) fn receive_microphone(&self, pcm: &[u8]) -> AppResult<()> {
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
+        if state.probe.is_some() {
+            // The transport observer already measured these samples.
+            return Ok(());
+        }
         if state.diagnostic {
             arbiter.diagnostic_stats.record(pcm);
             if let Some(old) = arbiter.mic_capture.force_push(Bytes::copy_from_slice(pcm)) {
@@ -450,7 +515,7 @@ impl CarManager {
     pub(crate) fn begin_diagnostic_capture(&self) -> AppResult<()> {
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
-        if state.owner != 0 || state.phase != Phase::Waiting || state.calls.blocks() || state.duplex.busy() {
+        if state.probe.is_some() || state.owner != 0 || state.phase != Phase::Waiting || state.calls.blocks() || state.duplex.busy() {
             return Err("CarLife diagnostic busy: a voice session is active".into());
         }
         if state.wants_mic() || state.microphone_active || state.module_running || state.releasing {
@@ -582,6 +647,17 @@ impl CarManager {
             (EntityEnum::Controller, SpeechMode::Speaking) if state.phase == Phase::Listen => {
                 state.phase = Phase::Reply;
             }
+            // On CH4 the mode update can precede the last MainAudio packets.
+            // Keep this player only. Stop still owns the normal PCM finish.
+            (_, SpeechMode::None)
+                if self.config().siri_reply_channel == SiriReplyChannel::Ch4
+                    && state.phase == Phase::Reply
+                    && state.stream.as_ref().is_some_and(|s| !s.stopped) =>
+            {
+                state
+                    .ch4_tail_deadline
+                    .get_or_insert_with(|| Instant::now() + CH4_TAIL_IDLE);
+            }
             // A completed player has already handed its final samples to
             // the session. Preserve that bounded tail across a trailing None.
             (_, SpeechMode::None) if state.phase == Phase::Reply && state.stream.as_ref().is_some_and(|s| s.stopped) => {}
@@ -601,6 +677,7 @@ impl CarManager {
                 return;
             }
             stream.stopped = true;
+            state.ch4_tail_deadline = None;
             if !completed || state.phase != Phase::Reply {
                 state.cancel(self);
                 state.stream = None;
@@ -647,6 +724,7 @@ impl CarManager {
     pub(crate) fn drive_audio(&self) -> AppResult<()> {
         let mut state = self.arbiter().voice();
         state.retry = None;
+        state.expire_ch4_tail();
         if !self.ready() || state.releasing {
             return Ok(());
         }
@@ -670,6 +748,12 @@ impl CarManager {
         let handle = self
             .session()
             .ok_or("OpenLife session unavailable during recorder release")?;
+        if self.interrupt_probe("主程序正在停止") {
+            while self.probe_running() {
+                self.drive_audio()?;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
         self.shutdown_call(&handle).await?;
         let (before, releasing, assistant, module, playback, recording) = {
             let state = self.arbiter().voice();
@@ -846,7 +930,17 @@ impl Voice {
             self.owner = 0;
         }
     }
+    fn expire_ch4_tail(&mut self) {
+        if self
+            .ch4_tail_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.ch4_tail_deadline = None;
+            self.stream.as_mut().expect("CH4 reply player").stopped = true;
+        }
+    }
     fn cancel(&mut self, link: &CarManager) {
+        self.ch4_tail_deadline = None;
         self.resume_reply = false;
         if self.duplex.playing() {
             self.duplex.discard(link);
@@ -894,6 +988,16 @@ impl Voice {
                         stream.pcm.extend(&samples[dropped - old..]);
                     }
                     Phase::Reply => {
+                        if let Some(deadline) = &mut self.ch4_tail_deadline {
+                            let now = Instant::now();
+                            if now >= *deadline {
+                                link.audio(Role::Speech)
+                                    .dropped
+                                    .fetch_add(samples.len() as u64, Ordering::Relaxed);
+                                return;
+                            }
+                            *deadline = now + CH4_TAIL_IDLE;
+                        }
                         let n = samples.len().min(2 * window - stream.pcm.len());
                         stream.pcm.extend(&samples[..n]);
                         dropped -= n;
@@ -947,6 +1051,9 @@ impl Voice {
         Ok(())
     }
     fn drive(&mut self, link: &CarManager) -> AppResult<()> {
+        if self.probe.is_some() {
+            return self.drive_probe(link);
+        }
         let negotiated = link.voice_ready();
         if self.calls.busy() {
             self.drive_call(link)?;

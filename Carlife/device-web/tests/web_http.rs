@@ -471,6 +471,106 @@ async fn diagnostics_forward_real_action_results_and_return_unattached_error() {
 }
 
 #[tokio::test]
+async fn audio_probes_and_cancel_forward_separate_actions_on_the_duplex_route() {
+    async fn next_action(actions: &mut mpsc::Receiver<DiagnosticAction>) -> DiagnosticAction {
+        timeout(Duration::from_secs(2), actions.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    const PATH: &str = "/carlife/api/diag/ch4_ch5_duplex";
+    let dir = TempDir::new();
+    let (state, mut actions, _) = state(dir.0.join("config.toml"));
+    for (name, expected) in [
+        ("release_vr", AudioProbe::ReleaseVr),
+        ("tts_first", AudioProbe::TtsFirst),
+        ("media_mic", AudioProbe::MediaMic),
+    ] {
+        let probe = tokio::spawn(exchange(
+            state.clone(),
+            request("POST", PATH, Some(&json!({"mode":name,"probe_id":"test-1"}))),
+        ));
+        let DiagnosticAction::AudioProbe { mode, probe_id, reply } = next_action(&mut actions).await else {
+            panic!("expected audio probe");
+        };
+        assert_eq!(mode, expected);
+        assert_eq!(probe_id, "test-1");
+        reply
+            .send(Ok(json!({"mode":mode,"written_packets":42})))
+            .unwrap();
+        let response = probe.await.unwrap();
+        assert_eq!(status(&response), 200);
+        assert_eq!(value(&response), json!({"mode":name,"written_packets":42}));
+    }
+
+    let post = |mode: &str, id: &str| {
+        let body = json!({"mode":mode,"probe_id":id});
+        tokio::spawn(exchange(state.clone(), request("POST", PATH, Some(&body))))
+    };
+    let probe = post("tts_first", "current");
+    let DiagnosticAction::AudioProbe {
+        probe_id, reply: running, ..
+    } = next_action(&mut actions).await
+    else {
+        panic!("expected running probe");
+    };
+    assert_eq!(probe_id, "current");
+    let stale = post("cancel", "previous");
+    let DiagnosticAction::CancelProbe { probe_id, reply } = next_action(&mut actions).await else {
+        panic!("expected stale stop action");
+    };
+    assert_eq!(probe_id, "previous");
+    reply.send(Err("probe ID mismatch".into())).unwrap();
+    assert_eq!(status(&stale.await.unwrap()), 409);
+
+    let cancel = post("cancel", "current");
+    let DiagnosticAction::CancelProbe { probe_id, reply } = next_action(&mut actions).await else {
+        panic!("expected explicit stop action");
+    };
+    assert_eq!(probe_id, "current");
+    reply.send(Ok(json!({"stop_requested":true}))).unwrap();
+    let cancel = cancel.await.unwrap();
+    running.send(Err("probe interrupted".into())).unwrap();
+    assert_eq!(status(&cancel), 200);
+    assert_eq!(value(&cancel)["stop_requested"], true);
+    let interrupted = probe.await.unwrap();
+    assert_eq!(status(&interrupted), 409);
+    assert!(
+        value(&interrupted)["error"]
+            .as_str()
+            .unwrap()
+            .contains("probe interrupted")
+    );
+}
+
+#[tokio::test]
+async fn invalid_probe_requests_never_start_a_hardware_test() {
+    let dir = TempDir::new();
+    let (state, mut actions, _) = state(dir.0.join("config.toml"));
+    for body in [
+        json!({"mode":"unknown","probe_id":"id"}),
+        json!({"mode":null,"probe_id":"id"}),
+        json!({"mode":{"media_mic":null},"probe_id":"id"}),
+        json!({"mode":"media_mic","probe_id":"id","other":1}),
+        json!({"mode":"cancel","probe_id":"id","other":1}),
+        json!({"probe_id":"id"}),
+        json!({"mode":"media_mic"}),
+        json!({"mode":"cancel"}),
+        json!({"mode":"release_vr","probe_id":null}),
+        json!({"mode":"tts_first","probe_id":1}),
+        json!({"mode":"cancel","probe_id":""}),
+        json!({"mode":"media_mic","probe_id":"  "}),
+        json!({"mode":"cancel","probe_id":"x".repeat(65)}),
+        json!({"other":"tts_first"}),
+        json!([]),
+    ] {
+        let result = exchange(state.clone(), request("POST", "/carlife/api/diag/ch4_ch5_duplex", Some(&body))).await;
+        assert_eq!(status(&result), 400, "unexpected response for {body}");
+    }
+    assert!(matches!(actions.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+}
+
+#[tokio::test]
 async fn action_queue_and_reply_deadline_are_bounded() {
     let dir = TempDir::new();
     let (state, _actions, _restart) = state(dir.0.join("config.toml"));

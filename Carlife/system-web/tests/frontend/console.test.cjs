@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {webcrypto} = require('node:crypto');
 const assets = path.resolve(__dirname, '../../assets');
 const source = fs.readFileSync(path.join(assets, 'common.js'), 'utf8');
 const {request, validName, completed, waitForAction, updateDisabled, confirmedAction, appLabel, visiblePolling} = require(path.join(assets, 'common.js'));
@@ -37,7 +38,7 @@ function pageHarness(page, fetcher) {
   const on = (key,callback) => { (listeners[key] ||= new Set()).add(callback); events[key] = () => { for (const cb of listeners[key]) cb(); }; };
   const off = (key,callback) => listeners[key]?.delete(callback);
   const doc = {hidden:false, addEventListener:(event,callback)=>on('doc:'+event,callback), removeEventListener:(event,callback)=>off('doc:'+event,callback), body: elements.find(e=>e.tagName === 'BODY'), getElementById: id => elements.find(e=>e.id === id), querySelectorAll: selector => elements.filter(e=>e.hasAttribute(selector.slice(1,-1))), createElement: tag => new Element(tag)};
-  const context = {document:doc, fetch:async (...args) => {calls.push(args); return fetcher(...args);}, console:{error:(...args)=>errors.push(args)}, AbortController, Error, Date, URL, confirm:()=>true, setTimeout:(callback,ms)=> {timers.push({callback,ms});return timers.length;}, clearTimeout:id=>{if(timers[id-1])timers[id-1].cancelled=true;}, addEventListener:on, removeEventListener:off};
+  const context = {document:doc, crypto:{getRandomValues:bytes=>webcrypto.getRandomValues(bytes)}, fetch:async (...args) => {calls.push(args); return fetcher(...args);}, console:{error:(...args)=>errors.push(args)}, AbortController, Error, Date, URL, confirm:()=>true, setTimeout:(callback,ms)=> {timers.push({callback,ms});return timers.length;}, clearTimeout:id=>{if(timers[id-1])timers[id-1].cancelled=true;}, addEventListener:on, removeEventListener:off};
   vm.runInNewContext(source,context,{filename:'common.js'});
   return {doc,events,timers,errors,calls,settle: async()=> {for(let i=0;i<12;i++) await new Promise(resolve=>setImmediate(resolve));}};
 }
@@ -455,4 +456,171 @@ test('raw handshake downloads on explicit click only, independent of recording a
   assert.equal(posts[0][1].headers['X-P2L-Control'],'1');
   assert.equal(h.doc.body.children.at(-1).download,'hu-sample.json');
   for(const timer of h.timers.filter(t=>t.ms===60000))timer.callback();
+});
+
+const probePath = '/carlife/api/diag/ch4_ch5_duplex';
+async function hardwareHarness(diagnostic) {
+  const h = pageHarness('carlife',async(url,options)=>{
+    if (url==='/system/api/status') return reply(systemStatus);
+    if (url==='/carlife/api/config') return reply(require('./config-fixture.cjs'));
+    if (url==='/carlife/api/status') return reply({...carlifeStatus,sections:{carlife:{attached:true}}});
+    return diagnostic(url,options);
+  });
+  await h.settle();
+  return h;
+}
+function probeResult(mode,phases) {
+  return {mode,tone_hz:1000,tone_ms:3000,queued_packets:150,written_packets:149,peer_playback_confirmed:false,phases};
+}
+function phase(name,rms) {
+  return {phase:name,observation_ms:1234,last_pcm_ms:rms===null?null:1200,ch5_packets:rms===null?0:32,ch5_bytes:rms===null?0:20480,ch5_rms_s16:rms};
+}
+test('each audio probe shows measured phases and leaves the playback judgement to the listener',async()=>{
+  const results = [
+    ['release-vr',probeResult('release_vr',[phase('before_vr_idle',0),phase('after_vr_idle',4.25001234)]),/释放 VR 前.*样本全零.*释放 VR 后.*RMS 4\.25（有非零样本）/s],
+    ['tts-first',probeResult('tts_first',[phase('before_mic',null),phase('after_mic',0)]),/开麦前.*0 包 \/ 0 字节\nRMS —（无包）.*开麦后.*RMS 0（样本全零）/s],
+    ['media-mic',probeResult('media_mic',[phase('media_mic',0.001)]),/CH3 媒体与 CH5 收音.*RMS 0.001（有非零样本）/s]
+  ];
+  let result;
+  const h = await hardwareHarness(()=>reply(result));
+  const byId = h.doc.getElementById;
+  const probeIds = new Set();
+  for (const [id,data,expected] of results) {
+    result = data;
+    await byId(id).click();
+    const [url,options] = h.calls.at(-1);
+    assert.equal(url,probePath);
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers['X-P2L-Control'],'1');
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body,{mode:data.mode,probe_id:body.probe_id});
+    assert.match(body.probe_id,/^[a-f0-9]{32}$/);
+    assert.equal(probeIds.has(body.probe_id),false);
+    probeIds.add(body.probe_id);
+    const summary = byId('hardware-result').textContent;
+    assert.match(summary,expected);
+    assert.match(summary,/观察 1234 ms\nCH5 32 包 \/ 20480 字节/);
+    assert.match(summary,/最后一包 PCM · 距本阶段开始 1200 ms/);
+    if (data.mode==='tts_first') assert.match(summary,/开麦前.*最后一包 PCM · —.*开麦后/s);
+    assert.match(summary,/1000 Hz · 3000 ms.*已入队 150 包，已写出 149 包.*以车内试听为准/s);
+    assert.deepEqual(JSON.parse(byId('hardware-raw').textContent),data);
+    assert.equal(byId('cancel-probe').hidden,true);
+  }
+  assert.deepEqual(h.errors,[]);
+});
+test('stop is exclusive to probes, retries failed requests and waits for the original 409',async()=>{
+  let finish,stops=0;
+  const h = await hardwareHarness((url,options)=>{
+    if (JSON.parse(options.body).mode==='cancel') return ++stops===1 ? reply('busy',503) : reply({stop_requested:true});
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  const byId=h.doc.getElementById, stop=byId('cancel-probe');
+  assert.equal(stop.hidden,true);
+  const pending=byId('tts-first').click();
+  await h.timers.find(t=>t.ms===2000).callback();
+  assert.equal(stop.hidden,false);
+  assert.equal(stop.disabled,false);
+  assert.ok(h.doc.querySelectorAll('[data-app]').every(button=>button.disabled));
+  await byId('duplex').click();
+  await byId('media-mic').click();
+  await stop.click();
+  assert.match(byId('hardware-result').textContent,/停止请求失败.*503/s);
+  assert.equal(stop.disabled,false);
+  const retry=stop.click();
+  assert.equal(stop.disabled,true);
+  await stop.click();
+  await retry;
+  assert.match(byId('hardware-result').textContent,/已请求停止.*等待/);
+  assert.equal(byId('record').disabled,true);
+  const calls=h.calls.filter(([url])=>url===probePath);
+  const {probe_id}=JSON.parse(calls[0][1].body);
+  assert.match(probe_id,/^[a-f0-9]{32}$/);
+  assert.deepEqual(calls.map(([,o])=>JSON.parse(o.body)),[{mode:'tts_first',probe_id},{mode:'cancel',probe_id},{mode:'cancel',probe_id}]);
+  assert.ok(calls.every(([,o])=>o.method==='POST'&&o.headers['X-P2L-Control']==='1'));
+  assert.equal(calls[0][1].signal.aborted,false);
+  finish(reply('probe interrupted',409));
+  await pending;
+  assert.equal(stop.hidden,true);
+  assert.match(byId('hardware-result').textContent,/测试已中断/);
+  assert.match(byId('hardware-raw').textContent,/probe interrupted/);
+  assert.equal(byId('record').disabled,false);
+  assert.equal(h.errors.length,2);
+});
+test('two pages starting the same mode send distinct IDs and stop only their own run',async()=>{
+  const [first,second]=await Promise.all([0,1].map(()=>hardwareHarness((url,options)=>{
+    if (JSON.parse(options.body).mode==='cancel') return reply('stale probe',409);
+    return reply('audio busy',409);
+  })));
+  const starts=[first,second].map(h=>h.doc.getElementById('media-mic').click());
+  const stops=[first,second].map(h=>h.doc.getElementById('cancel-probe').click());
+  await Promise.all([...starts,...stops]);
+  const ids=[first,second].map(h=>{
+    const [start,stop]=h.calls.filter(([url])=>url===probePath).map(([,options])=>JSON.parse(options.body));
+    assert.deepEqual(stop,{mode:'cancel',probe_id:start.probe_id});
+    assert.match(h.doc.getElementById('hardware-result').textContent,/测试失败.*audio busy/s);
+    return start.probe_id;
+  });
+  assert.notEqual(ids[0],ids[1]);
+});
+test('an unconfirmed stop never masks the original failure, even when the stop response arrives last',async()=>{
+  for (const response of [reply('stale probe',409),reply({stop_requested:false}),reply({}),reply({stop_requested:true},202)]) {
+    let acknowledge;
+    const h=await hardwareHarness((url,options)=>JSON.parse(options.body).mode==='cancel'
+      ? new Promise(resolve=>{acknowledge=resolve;}) : reply('CH5 unavailable',409));
+    const byId=h.doc.getElementById;
+    const pending=byId('release-vr').click();
+    const stop=byId('cancel-probe').click();
+    await h.settle();
+    acknowledge(response);
+    await Promise.all([pending,stop]);
+    assert.match(byId('hardware-result').textContent,/测试失败.*CH5 unavailable/s);
+    assert.doesNotMatch(byId('hardware-result').textContent,/已中断/);
+    assert.equal(h.errors.length,2);
+  }
+});
+test('a late stop acknowledgement cannot overwrite the result or affect the next test',async()=>{
+  let finish,acknowledge;
+  const h = await hardwareHarness((url,options)=>new Promise(resolve=>{
+    if (JSON.parse(options.body).mode==='cancel') acknowledge=resolve;
+    else finish=resolve;
+  }));
+  const byId=h.doc.getElementById;
+  const pending=byId('media-mic').click();
+  const stop=byId('cancel-probe').click();
+  finish(reply(probeResult('media_mic',[phase('media_mic',33)])));
+  await h.settle();
+  assert.equal(byId('cancel-probe').hidden,true);
+  assert.equal(byId('release-vr').disabled,true);
+  acknowledge(reply({stop_requested:true}));
+  await Promise.all([pending,stop]);
+  assert.match(byId('hardware-result').textContent,/RMS 33/);
+  assert.equal(byId('release-vr').disabled,false);
+});
+test('probe conflicts and invalid statistics are visible and never reported as silence or cancellation',async()=>{
+  let response;
+  const h=await hardwareHarness(()=>response);
+  const byId=h.doc.getElementById;
+  for (response of [reply('busy',409),reply(probeResult('media_mic',[])),reply(probeResult('media_mic',[phase('media_mic','0')]))]) {
+    await byId('media-mic').click();
+    assert.match(byId('hardware-result').textContent,/测试失败/);
+    assert.doesNotMatch(byId('hardware-result').textContent,/已中断|样本全零|无包/);
+    assert.equal(byId('cancel-probe').hidden,true);
+    assert.equal(byId('media-mic').disabled,false);
+  }
+  assert.equal(h.errors.length,3);
+});
+test('original duplex and HUD keep empty POST bodies, recording still downloads WAV without a stop button',async()=>{
+  const h=await hardwareHarness(url=>url.endsWith('.wav') ? {ok:true,status:200,blob:async()=>new Blob(['RIFF'])} : reply({}));
+  const byId=h.doc.getElementById;
+  for (const id of ['duplex','hud','record']) {
+    const pending=byId(id).click();
+    assert.equal(byId('cancel-probe').hidden,true);
+    await pending;
+  }
+  assert.deepEqual(h.calls.slice(-3).map(([url,o])=>[url,o.method,o.body]),[
+    [probePath,'POST','{}'],['/carlife/api/diag/test_hud','POST','{}'],['/carlife/api/diag/record_ch5.wav',undefined,undefined]
+  ]);
+  assert.equal(h.doc.body.children.at(-1).download,'lynxair-ch5-5s.wav');
+  for(const timer of h.timers.filter(t=>t.ms===60000))timer.callback();
+  assert.deepEqual(h.errors,[]);
 });

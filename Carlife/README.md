@@ -59,6 +59,8 @@ Join the adapter's Wi-Fi and open `http://192.168.50.2/`. The [system web servic
 - `/carlife/` shows session status, settings and hardware tests. The active Wi-Fi configuration comes from CatPlay's system snapshot. If `network_requires_system_apply` is true, saved values differ from that snapshot. Restarting the application alone leaves the access point unchanged.
 - `/system/diagnostics/` provides logs and diagnostic downloads even when the application is stopped. Collect RAM logs before powering off.
 
+Park, pause music, and lower the volume before using the hardware tests on `/carlife/`. Speak continuously while listening for the 3-second 1 kHz tone. **Release VR** waits for CH5 microphone data, releases VR without sending a microphone stop command, then plays the tone on CH4. **CH4 first** sends about one second of audio before starting the microphone. **CH3 media** pairs CH3 playback with CH5 capture. Packet counts, bytes, and RMS describe microphone input only. Listen to verify speaker output. These tests have not yet been verified in a vehicle.
+
 ## Tests
 
 Run these commands from the repository root. Add `--offline` to Cargo commands once the locked dependencies are cached.

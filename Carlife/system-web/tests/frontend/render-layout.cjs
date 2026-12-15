@@ -36,6 +36,37 @@ async function main() {
         if(page==='carlife') assert.deepEqual(channels.value,{selected:'ch4',saved:'CH5 → CH4 TTS 半双工',applied:'CH5 VR 半双工',disabled:false});
         else {assert.equal(channels.value.applied,'无法确认');assert.equal(channels.value.disabled,true);}
       }
+      if(page==='carlife'){
+        const {result:probe}=await rpc('Runtime.evaluate',{expression:`(async()=>{
+          const byId=id=>document.getElementById(id);
+          const fixtureFetch=window.fetch;
+          let finish;
+          window.fetch=(url,options)=>url==='/carlife/api/diag/ch4_ch5_duplex'
+            ? new Promise(resolve=>{finish=resolve;}) : fixtureFetch(url,options);
+          byId('release-vr').click();
+          const stop=byId('cancel-probe');
+          const running={stopHeight:stop.getBoundingClientRect().height,enabled:!stop.disabled,width:document.documentElement.scrollWidth};
+          const completed=new Promise(resolve=>{
+            const observer=new MutationObserver(()=>{observer.disconnect();resolve();});
+            observer.observe(stop,{attributeFilter:['hidden']});
+          });
+          finish(new Response(JSON.stringify({
+            mode:'release_vr',tone_hz:1000,tone_ms:3000,queued_packets:150,written_packets:150,peer_playback_confirmed:false,
+            phases:[
+              {phase:'before_vr_idle',observation_ms:751,ch5_packets:37,ch5_bytes:23680,ch5_rms_s16:1234.567,last_pcm_ms:735},
+              {phase:'after_vr_idle',observation_ms:3002,ch5_packets:3,ch5_bytes:1920,ch5_rms_s16:0,last_pcm_ms:54}
+            ]
+          })));
+          window.fetch=fixtureFetch;
+          await completed;
+          return {running,finished:stop.hidden&&byId('hardware-result').textContent.includes('54 ms'),width:document.documentElement.scrollWidth};
+        })()`,awaitPromise:true,returnByValue:true},sessionId);
+        result.value.probe=probe.value;
+        assert.ok(probe.value.running.stopHeight>=44 && probe.value.running.enabled);
+        assert.equal(probe.value.running.width,width);
+        assert.equal(probe.value.finished,true);
+        assert.equal(probe.value.width,width);
+      }
       reports.push(result.value);
       assert.equal(result.value.viewport,width);assert.equal(result.value.horizontalOverflow,false);assert.equal(result.value.undersized.length,0);
       const screenshot=await rpc('Page.captureScreenshot',{format:'png',captureBeyondViewport:true},sessionId);
