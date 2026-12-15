@@ -179,7 +179,7 @@ impl AirPlayReceiverSink for Receiver {
             .emit(json!({"event":"advertised_info", "source":"local_configuration_not_negotiation",
             "display":{"width":WIDTH,"height":HEIGHT,"max_fps":self.config.playback.max_video_fps},
             "audio_formats":format!("{:?}",info.audio_formats),
-            "telephony":true,"telephony_mode":self.config.telephony_mode,"nav_alt_audio":true,"siri_speech_duplex":true}));
+            "telephony":true,"startup_telephony_mode":self.config.telephony_mode,"nav_alt_audio":true,"siri_speech_duplex":true}));
     }
 
     async fn negotiate_features(&mut self, offered: &[ControllerFeature]) -> Vec<ControllerFeature> {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::TelephonyMode;
 use crate::diagnostics::Diagnostics;
 use catplay_carplay::audio::{AudioPlayer, AudioPlayerEvent, AudioStreamBasicDescription, RingBuffer};
 
@@ -8,10 +9,9 @@ async fn stopped_call_waits_for_release_even_after_microphone_goes_inactive() {
         telephony_mode: TelephonyMode::DuplexCh4Ch5,
         ..Default::default()
     });
+    use openlife_md::service as id;
+    let mut peer = crate::proxy_rpc::car_manager::peer::Peer::connect(&link).await;
     link.record_phone(1);
-    link.0.ready.store(true, Ordering::Release);
-    link.0.video_ready.store(true, Ordering::Release);
-    let mut navi = link.0.outlet.take_navi().unwrap();
     // Simulate an admitted End, with OpenLife still completing the turn.
     link.arbiter().voice().releasing = true;
     link.audio_state(false, false);
@@ -23,21 +23,32 @@ async fn stopped_call_waits_for_release_even_after_microphone_goes_inactive() {
     player.on_event(AudioPlayerEvent::Stop);
     link.arbiter().changed().await;
     link.drive_audio().unwrap();
-    assert!(navi.is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), peer.expect(id::NAVI_TTS_INIT))
+            .await
+            .is_err()
+    );
     link.voice_released();
     tokio::time::timeout(Duration::from_millis(100), link.arbiter().changed())
         .await
         .unwrap();
     link.drive_audio().unwrap();
-    assert!(matches!(navi.try_recv(), Ok(Navi::Format { .. })));
+    peer.expect(id::NAVI_TTS_INIT).await;
+    link.drive_audio().unwrap();
     for (time, count) in [(0, 320), (20, 10)] {
-        let Navi::Pcm { timestamp_ms, data } = navi.try_recv().unwrap() else {
-            panic!("missing call PCM")
-        };
-        assert_eq!(timestamp_ms, time);
-        assert_eq!(&data[..2 * count], 71i16.to_le_bytes().repeat(count));
-        assert!(data[2 * count..].iter().all(|&byte| byte == 0));
+        let packet = peer.expect(id::NAVI_TTS_DATA).await;
+        assert_eq!(packet.timestamp_ms, Some(time));
+        assert_eq!(&packet.body[..2 * count], 71i16.to_le_bytes().repeat(count));
+        assert!(packet.body[2 * count..].iter().all(|&byte| byte == 0));
     }
-    assert!(matches!(navi.try_recv(), Ok(Navi::Ended)));
-    assert!(navi.is_empty());
+    peer.expect(id::NAVI_TTS_END).await;
+    assert_eq!(peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(2, 0));
+    assert_eq!(peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while link.arbiter().voice().calls.busy() {
+            link.arbiter().changed().await;
+        }
+    })
+    .await
+    .expect("MD released TTS call");
 }

@@ -5,10 +5,11 @@ wifi_channel = 36
 iface = "wlan0"
 persist_dir = "/tmp/p2l"
 oem_bt_mac = ""
+# "auto" uses the head unit profile at the start of each call.
 # "downlink_only" uses CH4. "duplex_ch3_ch5" interrupts music for calls on CH3,
-# "duplex_ch4_ch5" uses CH4. Both duplex modes capture CH5. "muted" disables call audio.
-telephony_mode = "downlink_only"
-siri_reply_channel = "ch5" # Siri listens on CH5 first, then replies on "ch5" (VR) or "ch4".
+# "duplex_ch4_ch5" uses CH4. "duplex_ch5" plays on CH5 VR. All duplex modes capture CH5. "muted" disables call audio.
+telephony_mode = "auto"
+siri_reply_channel = "ch5" # "ch5" (VR) and "ch4" (TTS) reply after listening on CH5. "ch5_duplex" allows simultaneous capture and playback.
 mic_after_tips_ms = 0
 ch4_sample_rate = 16000
 carlife_transport = "usb" # "tcp_listen" for PC tool / ADB-forward tests

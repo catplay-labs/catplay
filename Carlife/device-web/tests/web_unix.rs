@@ -28,6 +28,7 @@ static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0)
 fn state(directory: &Directory) -> Arc<WebState> {
     let (actions, _) = mpsc::channel(1);
     Arc::new(WebState {
+        next_call: watch::Sender::new(TelephonyMode::default()),
         applied_config: Config::default(),
         config: Arc::new(RwLock::new(Config::default())),
         config_path: directory.0.join("config.toml"),

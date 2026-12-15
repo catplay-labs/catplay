@@ -59,6 +59,9 @@ impl Player {
     pub fn enable_duplex_speech(&mut self, phone: u64) {
         self.stream.enable_duplex_speech(&self.link, phone);
     }
+    pub(super) fn running(&self) -> bool {
+        self.running
+    }
     pub(super) fn readable(&mut self) -> usize {
         self.ring
             .as_mut()
@@ -326,3 +329,7 @@ async fn record_microphone(
 #[cfg(test)]
 #[path = "../../tests/recorder_lifecycle.rs"]
 mod recorder_lifecycle_tests;
+
+#[cfg(test)]
+#[path = "../../tests/ch5_tcp.rs"]
+mod ch5_tcp;

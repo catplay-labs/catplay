@@ -33,17 +33,33 @@ async function main() {
           disabled:document.getElementById('config-fields').disabled
         })`,returnByValue:true},sessionId);
         result.value.siri=channels.value;
-        if(page==='carlife') assert.deepEqual(channels.value,{selected:'ch4',saved:'CH4',applied:'CH5',disabled:false});
+        if(page==='carlife') assert.deepEqual(channels.value,{selected:'ch4',saved:'CH5 → CH4 TTS 半双工',applied:'CH5 VR 半双工',disabled:false});
         else {assert.equal(channels.value.applied,'无法确认');assert.equal(channels.value.disabled,true);}
       }
       reports.push(result.value);
       assert.equal(result.value.viewport,width);assert.equal(result.value.horizontalOverflow,false);assert.equal(result.value.undersized.length,0);
       const screenshot=await rpc('Page.captureScreenshot',{format:'png',captureBeyondViewport:true},sessionId);
       fs.writeFileSync(path.join(output,`${page}-${width}.png`),Buffer.from(screenshot.data,'base64'));
-      if(page==='carlife'&&width===390){
-        const {result:expanded}=await rpc('Runtime.evaluate',{expression:`(()=>{document.querySelectorAll('details').forEach(d=>d.open=true);return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,undersized:[...document.querySelectorAll('button,input,select')].filter(e=>e.getBoundingClientRect().width>0&&e.type!=='checkbox'&&e.getBoundingClientRect().height<44).map(e=>e.dataset.path||e.id)};})()`,returnByValue:true},sessionId);
+      if(page==='carlife'&&width<=390){
+        const {result:labels}=await rpc('Runtime.evaluate',{expression:`(()=>{
+          document.querySelectorAll('details').forEach(d=>d.open=true);
+          const ctx=document.createElement('canvas').getContext('2d');
+          const clipped=[];
+          for(const field of ['siri_reply_channel','telephony_mode']){
+            const select=document.querySelector('[data-path="'+field+'"]');
+            const css=getComputedStyle(select);
+            ctx.font=css.fontSize+' '+css.fontFamily;
+            const space=select.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight)-24;
+            for(const option of select.options){
+              if(ctx.measureText(option.text).width>space) clipped.push(option.text);
+            }
+          }
+          return clipped;
+        })()`,returnByValue:true},sessionId);
+        assert.deepEqual(labels.value,[], 'Audio options must fit the phone select');
+        const {result:expanded}=await rpc('Runtime.evaluate',{expression:`(()=>{return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,undersized:[...document.querySelectorAll('button,input,select')].filter(e=>e.getBoundingClientRect().width>0&&e.type!=='checkbox'&&e.getBoundingClientRect().height<44).map(e=>e.dataset.path||e.id)};})()`,returnByValue:true},sessionId);
         reports.push({page,width,expanded:true,...expanded.value});assert.equal(expanded.value.documentWidth,width);assert.equal(expanded.value.undersized.length,0);
-        const full=await rpc('Page.captureScreenshot',{format:'png',captureBeyondViewport:true},sessionId);fs.writeFileSync(path.join(output,'carlife-390-expanded.png'),Buffer.from(full.data,'base64'));
+        const full=await rpc('Page.captureScreenshot',{format:'png',captureBeyondViewport:true},sessionId);fs.writeFileSync(path.join(output,`carlife-${width}-expanded.png`),Buffer.from(full.data,'base64'));
       }
       await rpc('Target.closeTarget',{targetId});
     }

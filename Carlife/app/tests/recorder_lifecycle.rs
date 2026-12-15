@@ -102,15 +102,16 @@ async fn default_telephony_produces_only_silence_without_requesting_the_hu_micro
 #[tokio::test(flavor = "current_thread")]
 async fn siri_tcp_recorder_keeps_10ms_silence_during_reply_and_releases_after_abort() {
     use crate::config::SiriReplyChannel;
-    for channel in [SiriReplyChannel::Ch5, SiriReplyChannel::Ch4] {
-        tcp_turn(channel).await;
+    use openlife_md::service as id;
+    for (channel, data) in [(SiriReplyChannel::Ch5, id::VR_DATA), (SiriReplyChannel::Ch4, id::NAVI_TTS_DATA)] {
+        tcp_turn(channel, data).await;
     }
 }
 
-async fn tcp_turn(channel: crate::config::SiriReplyChannel) {
+async fn tcp_turn(channel: crate::config::SiriReplyChannel, data: u32) {
     use crate::test_support::TestHu;
     use crate::{
-        config::{CarLifeTransport, SiriReplyChannel},
+        config::CarLifeTransport,
         diagnostics::Diagnostics,
         test_support::{TCP_TEST, renderer},
     };
@@ -194,10 +195,6 @@ async fn tcp_turn(channel: crate::config::SiriReplyChannel) {
     mode(SpeechMode::Speaking);
     link.push_speech(2, &[111; 320]);
     hu.expect(id::MIC_RECORD_END).await;
-    let data = match channel {
-        SiriReplyChannel::Ch5 => id::VR_DATA,
-        SiriReplyChannel::Ch4 => id::NAVI_TTS_DATA,
-    };
     let packet = hu.expect(data).await;
     assert_eq!(packet.body.len(), 640);
     assert_eq!(packet.body[0], 111);

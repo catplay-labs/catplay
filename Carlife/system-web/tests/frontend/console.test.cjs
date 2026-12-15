@@ -284,11 +284,17 @@ test('explicit bundle download tries fresh app data but still downloads with the
   for(const timer of harness.timers.filter(timer=>timer.ms===60000))timer.callback();
 });
 
-test('CH3/CH5 calls can be selected and saved without changing Siri or other settings',async()=> {
+test('duplex calls can be selected and saved without changing Siri or other settings',async()=> {
   const html = fs.readFileSync(path.join(assets,'carlife.html'),'utf8');
   const select = html.match(/<select data-path="telephony_mode"[^>]*>(.*?)<\/select>/s);
-  assert.deepEqual(Array.from(select[1].matchAll(/<option value="([^"]+)"/g),m=>m[1]).sort(),
-    ['downlink_only','duplex_ch3_ch5','duplex_ch4_ch5','muted']);
+  assert.deepEqual(Array.from(select[1].matchAll(/<option value="([^"]+)">([^<]+)/g),m=>m.slice(1)),[
+    ['auto','自动（跟随车机）'],
+    ['duplex_ch5','CH5 VR 全双工'],
+    ['duplex_ch3_ch5','CH3 MEDIA + CH5 MIC'],
+    ['duplex_ch4_ch5','CH4 TTS + CH5 MIC'],
+    ['downlink_only','CH4 TTS 仅下行'],
+    ['muted','静音']
+  ]);
   const saved = {...require('./config-fixture.cjs'),telephony_mode:'downlink_only'};
   const harness = pageHarness('carlife',async(url,options)=>{
     if (url==='/system/api/status') return reply(systemStatus);
@@ -308,27 +314,71 @@ test('CH3/CH5 calls can be selected and saved without changing Siri or other set
   fields['playback.voice_buffer_ms'].value = '40';
   form.handlers.input();
   for (const role of ['telephony','nav','speech']) assert.equal(Number(fields[`playback.${role}_start_ms`].max),40);
+  for (const [mode,limit] of [['duplex_ch3_ch5',600],['duplex_ch5',40],['duplex_ch4_ch5',40]]) {
+    fields['playback.voice_buffer_ms'].value = '40';
+    field.value = mode;
+    form.handlers.input();
+    assert.equal(Number(start.max),limit);
+    const help = harness.doc.getElementById('telephony-help').textContent;
+    assert.match(help,/CH5 MIC 收音/);
+    assert.ok(help.startsWith({duplex_ch3_ch5:'CH3 MEDIA',duplex_ch4_ch5:'CH4 TTS',duplex_ch5:'CH5 VR'}[mode]));
+    fields['playback.voice_buffer_ms'].value = '80';
+    form.handlers.input();
+    const before = harness.calls.length;
+    await form.handlers.submit({preventDefault(){}});
+    const posts = harness.calls.slice(before).filter(([,options])=>options.method==='POST');
+    assert.equal(posts.length,1);
+    assert.deepEqual(JSON.parse(posts[0][1].body),{...saved,telephony_mode:mode});
+    assert.equal(field.value,mode);
+  }
+  assert.deepEqual(harness.errors,[]);
+});
+
+test('a saved override leaves the live automatic call unchanged until the next call',async()=> {
+  let call = {mode:'downlink_only',overridden:false};
+  const harness = pageHarness('carlife',async(url,options)=>{
+    if (url==='/system/api/status') return reply(systemStatus);
+    if (url==='/carlife/api/status') return reply({...carlifeStatus,sections:{call}});
+    assert.equal(url,'/carlife/api/config');
+    return options.method==='POST' ? reply({config:JSON.parse(options.body),requires_restart:false}) :
+      reply({...require('./config-fixture.cjs'),telephony_mode:'auto'});
+  });
+  await harness.settle();
+  const byId = harness.doc.getElementById;
+  const poll = harness.timers.find(timer=>timer.ms===2000).callback;
+  assert.equal(byId('call-active').textContent,'CH4 TTS 仅下行（自动）');
+  assert.equal(byId('call-saved').textContent,'自动（跟随车机）');
+  const field = harness.doc.querySelectorAll('[data-path]').find(input=>input.dataset.path==='telephony_mode');
   field.value = 'duplex_ch3_ch5';
-  form.handlers.input();
-  assert.equal(Number(start.max),600);
-  fields['playback.voice_buffer_ms'].value = '80';
-  form.handlers.input();
-  await harness.doc.getElementById('config-form').handlers.submit({preventDefault(){}});
-  const posts = harness.calls.filter(([,options])=>options.method==='POST');
-  assert.equal(posts.length,1);
-  assert.deepEqual(JSON.parse(posts[0][1].body),{...saved,telephony_mode:'duplex_ch3_ch5'});
-  assert.equal(field.value,'duplex_ch3_ch5');
+  await byId('config-form').handlers.submit({preventDefault(){}});
+  assert.match(byId('notice').textContent,/下次通话生效/);
+  assert.doesNotMatch(byId('notice').textContent,/重启/);
+  assert.equal(byId('call-saved').textContent,'CH3 MEDIA + CH5 MIC');
+  assert.equal(byId('call-active').textContent,'CH4 TTS 仅下行（自动）');
+  call = null;
+  await poll();
+  assert.equal(byId('call-active').textContent,'未在通话');
+  call = {mode:'duplex_ch3_ch5',overridden:true};
+  await poll();
+  assert.equal(byId('call-active').textContent,'CH3 MEDIA + CH5 MIC（手动）');
+  harness.events.offline();
+  assert.equal(byId('call-active').textContent,'无法确认');
   assert.deepEqual(harness.errors,[]);
 });
 
 test('Siri selection saves the full configuration and reports the live channel independently',async()=> {
   const html = fs.readFileSync(path.join(assets,'carlife.html'),'utf8');
   const select = html.match(/<select data-path="siri_reply_channel"[^>]*>(.*?)<\/select>/s);
-  assert.deepEqual(Array.from(select[1].matchAll(/<option value="([^"]+)"/g),m=>m[1]),['ch5','ch4']);
+  assert.deepEqual(Array.from(select[1].matchAll(/<option value="([^"]+)">([^<]+)/g),m=>m.slice(1)),[
+    ['ch5','CH5 VR 半双工'],
+    ['ch4','CH5 → CH4 TTS 半双工'],
+    ['ch5_duplex','CH5 VR 全双工']
+  ]);
   assert.ok(select.index < html.indexOf('<details'));
-  assert.match(html,/先用 CH5 收音.*通话和导航保持不变/);
+
   assert.match(html,/重启主程序.*生效/);
-  for (const [active,next] of [['ch5','ch4'],['ch4','ch5']]) {
+  const labels = {ch5:'CH5 VR 半双工',ch4:'CH5 → CH4 TTS 半双工',ch5_duplex:'CH5 VR 全双工'};
+  for (const [active,next] of [['ch5','ch4'],['ch4','ch5_duplex'],['ch5_duplex','ch5']]) {
     const saved = {...require('./config-fixture.cjs'),siri_reply_channel:active,ssid:'test-network',telephony_mode:'muted'};
     let live = active;
     const harness = pageHarness('carlife',async(url,options)=>{
@@ -343,17 +393,23 @@ test('Siri selection saves the full configuration and reports the live channel i
     assert.equal(byId('config-fields').disabled,false);
     assert.equal(field.value,active);
     field.value = next;
-    assert.equal(byId('siri-saved').textContent,active.toUpperCase());
+    byId('config-form').handlers.input();
+    assert.match(byId('siri-help').textContent,{
+      ch5:/先用 CH5 MIC 收音，再用 CH5 VR 回复/,
+      ch4:/CH5 MIC 收音.*CH4 TTS 回复/,
+      ch5_duplex:/CH5 VR 回复时可同时用 CH5 MIC 收音/
+    }[next]);
+    assert.equal(byId('siri-saved').textContent,labels[active]);
     await byId('config-form').handlers.submit({preventDefault(){}});
     const posts = harness.calls.filter(([,options])=>options.method==='POST');
     assert.equal(posts.length,1);
     assert.deepEqual(JSON.parse(posts[0][1].body),{...saved,siri_reply_channel:next});
     assert.match(byId('notice').textContent,/已保存.*重启主程序/);
-    assert.equal(byId('siri-saved').textContent,next.toUpperCase());
-    assert.equal(byId('siri-applied').textContent,active.toUpperCase());
+    assert.equal(byId('siri-saved').textContent,labels[next]);
+    assert.equal(byId('siri-applied').textContent,labels[active]);
     live = next;
     await harness.timers.find(timer=>timer.ms===2000).callback();
-    assert.equal(byId('siri-applied').textContent,next.toUpperCase());
+    assert.equal(byId('siri-applied').textContent,labels[next]);
     assert.deepEqual(harness.errors,[]);
     harness.events.offline();
     assert.equal(byId('siri-applied').textContent,'无法确认');
@@ -373,8 +429,8 @@ test('a pending or failed Siri save never displays the edit as saved or applied'
   for (status of [202,500]) {
     await byId('config-form').handlers.submit({preventDefault(){}});
     assert.match(byId('notice').textContent,status===202 ? /尚未确认/ : /保存配置失败/);
-    assert.equal(byId('siri-saved').textContent,'CH4');
-    assert.equal(byId('siri-applied').textContent,'CH5');
+    assert.equal(byId('siri-saved').textContent,'CH5 → CH4 TTS 半双工');
+    assert.equal(byId('siri-applied').textContent,'CH5 VR 半双工');
     assert.equal(byId('save-config').disabled,false);
   }
   assert.equal(harness.errors.length,1);
