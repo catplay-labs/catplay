@@ -18,7 +18,7 @@ use crate::{
         hkdf::{client_proof, hkdf_extract_and_expand, sha512, verify_client_proof, verify_server_proof},
         tlv::Method,
     },
-    cipher::{HomeKitChaChaNonce, HomeKitCipher},
+    chacha::{HomeKitChaChaNonce, HomeKitCipher},
     create_ed25519_pubkey, key32_from_vec,
     storage::HomekitStorage,
     tlv::TlvContainer,

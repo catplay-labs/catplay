@@ -1,9 +1,7 @@
+#![cfg_attr(any(target_arch = "mips", target_arch = "mips64"), feature(asm_experimental_arch))]
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
-
-pub mod cipher;
-pub mod srp;
 
 mod backend;
 pub mod prefetch;
@@ -18,4 +16,5 @@ pub(crate) use ring_util::*;
 pub use storage::*;
 
 pub mod aes;
-pub mod fast_chacha;
+pub mod chacha;
+pub mod srp;

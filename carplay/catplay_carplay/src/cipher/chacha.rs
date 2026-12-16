@@ -1,4 +1,4 @@
-use catplay_hap::cipher::HomeKitCipher;
+use catplay_hap::chacha::HomeKitCipher;
 
 pub enum AirPlayCipherSaltType {
     /// iPhone -> AirPlay server over RTSP

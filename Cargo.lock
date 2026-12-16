@@ -494,7 +494,6 @@ dependencies = [
  "catplay_tracing",
  "catplay_tracing_macro",
  "catplay_util",
- "cc",
  "chacha20",
  "criterion",
  "ctr",
@@ -508,6 +507,7 @@ dependencies = [
  "ring",
  "serde",
  "srp",
+ "subtle",
  "thiserror 2.0.18",
  "uuid",
 ]

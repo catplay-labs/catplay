@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     backend::hkdf::hkdf_extract_and_expand,
-    cipher::{HomeKitChaChaNonce, HomeKitCipher},
+    chacha::{HomeKitChaChaNonce, HomeKitCipher},
     key32_from_vec,
     ring_util::{create_ed25519_pubkey, create_x25519_key_ephermal, create_x25519_pubkey, x25519_agree_ephermal},
     storage::HomekitStorage,

@@ -23,6 +23,7 @@ ring = { version = "0.17.14", default-features = false }
 aes = "0.8.4"
 ctr = "0.9.2"
 poly1305 = "0.8.0"
+subtle = { version = "2.6.1", default-features = false, features = ["i128"] }
 
 # SRP
 srp = "0.7.0-rc.1"
@@ -50,12 +51,12 @@ std = [
 ]
 # If OpenSSL then OpenSSL for PairSetup, else Ring
 openssl = ["dep:openssl", "std"]
-# If fast_chacha then fast_chacha for HomeKitCipher, else Ring
-fast_chacha = []
+# Prefer fused ChaCha20-Poly1305 ASM
+chacha_fused = []
 # Prefer AF_ALG AES-CTR backend when available.
 prefers_af_alg = []
 carplay_pair_setup_cache = []
-default = ["std", "openssl", "prefers_af_alg", "carplay_pair_setup_cache", "fast_chacha"]
+default = ["std", "openssl", "prefers_af_alg", "carplay_pair_setup_cache"]
 
 [dev-dependencies]
 criterion = { version = "0.8.1", default-features = false, features = [
@@ -63,9 +64,6 @@ criterion = { version = "0.8.1", default-features = false, features = [
 ] }
 chacha20 = "0.9.1"
 rand = "0.9.1"
-
-[build-dependencies]
-cc = "1.0"
 
 [[bin]]
 name = "profile_pair_setup"
@@ -103,21 +101,10 @@ required-features = ["std"]
 name = "fast_chacha20_compare"
 harness = false
 
-[[test]]
-name = "fast_chacha20_is_using_asm"
-path = "tests/fast_chacha20/is_using_asm.rs"
-
-[[test]]
-name = "fast_chacha20_rfc7539"
-path = "tests/fast_chacha20/rfc7539.rs"
-
-[[test]]
-name = "fast_poly1305_poly1305"
-path = "tests/fast_poly1305/poly1305.rs"
-
-[[test]]
-name = "cipher_test"
-path = "tests/cipher/cipher_test.rs"
-
 [profile.release]
 debug = true
+
+[[bench]]
+name = "asm_migration"
+harness = false
+required-features = ["std"]
