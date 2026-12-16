@@ -30,6 +30,7 @@ members = [
 
     "carplay/catplay_carplay",
     "carplay/catplay_audio",
+    "carplay/catplay_aac",
     "carplay/catplay_hid",
     "carplay/catplay_fairplay",
     "carplay/catplay_ring",
@@ -87,4 +88,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.catplay_jpeg]
+opt-level = 3
+
+[profile.release.package.catplay_aac]
 opt-level = 3
