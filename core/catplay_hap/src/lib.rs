@@ -11,8 +11,10 @@ mod xor_cipher;
 
 pub use backend::*;
 pub(crate) use ring_util::*;
+pub use sha::{sha1_salt, sha256_salt, sha512, sha512_parts};
 pub use storage::*;
 
 pub mod aes;
 pub mod chacha;
+pub mod sha;
 pub mod srp;

@@ -15,11 +15,12 @@ use uuid::Uuid;
 use crate::{
     HomekitIdentity,
     backend::{
-        hkdf::{client_proof, hkdf_extract_and_expand, sha512, verify_client_proof, verify_server_proof},
+        hkdf::{client_proof, hkdf_extract_and_expand, verify_client_proof, verify_server_proof},
         tlv::Method,
     },
     chacha::{HomeKitChaChaNonce, HomeKitCipher},
     create_ed25519_pubkey, key32_from_vec,
+    sha::sha512,
     storage::HomekitStorage,
     tlv::TlvContainer,
 };

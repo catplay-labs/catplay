@@ -5,10 +5,10 @@ use catplay_mfi::{MfiDevice, MfiVersion, detect_mfi_version};
 use ctr::Ctr128BE;
 use log::debug;
 
-use crate::{backend::hkdf::sha1_salt, key32_from_vec};
 use crate::{
-    backend::hkdf::sha256_salt,
+    key32_from_vec,
     ring_util::{create_x25519_key_ephermal, create_x25519_pubkey, x25519_agree_ephermal},
+    sha::{sha1_salt, sha256_salt},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

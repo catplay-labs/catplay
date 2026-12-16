@@ -1,10 +1,6 @@
-use super::{Error, Result};
+use super::Result;
+use crate::sha::{sha512, sha512_parts};
 use core::result;
-use ring::{aead, digest::SHA256};
-use ring::{
-    digest::{Context, SHA1_FOR_LEGACY_USE_ONLY, SHA512},
-    hkdf::{HKDF_SHA512, Salt},
-};
 
 // sha512("Pair-Setup")
 const PAIR_SETUP_SHA512: [u8; 64] = [
@@ -18,57 +14,35 @@ const HNG_BE_3072: [u8; 64] = [
     28, 245, 165, 61, 163,
 ];
 
+/// HKDF-SHA512 for the fixed 32-byte HAP keys. One expand block suffices.
 pub fn hkdf_extract_and_expand(salt: &[u8], ikm: &[u8], info: &[u8]) -> Result<[u8; 32]> {
-    let alg = HKDF_SHA512;
-    let prk = Salt::new(alg, salt).extract(ikm);
-
-    let mut full = [0u8; 64];
-    prk.expand(&[info], alg)
-        .map_err(|_| Error::HkdfInvalidLength)?
-        .fill(&mut full)
-        .map_err(|_| Error::HkdfInvalidLength)?;
-
-    let mut okm = [0u8; 32];
-    okm.copy_from_slice(&full[..32]);
+    let prk = hmac_sha512(salt, ikm, &[]);
+    let first = hmac_sha512(&prk, info, &[1]);
+    let mut okm = [0; 32];
+    okm.copy_from_slice(&first[..32]);
     Ok(okm)
 }
 
-pub fn sha1_salt(salt: &[u8], input: &[u8]) -> [u8; 20] {
-    let mut context = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
-    context.update(salt);
-    context.update(input);
-    let digest = context.finish();
-    digest.as_ref().try_into().unwrap()
-}
-
-pub fn sha256_salt(salt: &[u8], input: &[u8]) -> [u8; 32] {
-    let mut context = Context::new(&SHA256);
-    context.update(salt);
-    context.update(input);
-    let digest = context.finish();
-    digest.as_ref().try_into().unwrap()
-}
-
-pub fn sha512(data: &[u8]) -> [u8; 64] {
-    let mut context = Context::new(&SHA512);
-    context.update(data);
-    let digest = context.finish();
-    digest.as_ref().try_into().unwrap()
-}
-
-pub fn sha512_parts(data: &[&[u8]]) -> [u8; 64] {
-    let mut context = Context::new(&SHA512);
-    for i in data {
-        context.update(i);
+// The separate suffix lets Expand append its counter without copying info.
+fn hmac_sha512(key: &[u8], message: &[u8], suffix: &[u8]) -> [u8; 64] {
+    const IPAD: u8 = 0x36;
+    const OPAD: u8 = 0x5c;
+    let mut pad = [IPAD; 128];
+    let hashed;
+    let key = if key.len() > pad.len() {
+        hashed = sha512(key);
+        &hashed[..]
+    } else {
+        key
+    };
+    for (byte, k) in pad.iter_mut().zip(key) {
+        *byte ^= k;
     }
-    let digest = context.finish();
-    digest.as_ref().try_into().unwrap()
-}
-
-pub fn create_aead_nonce(data: &[u8; 8]) -> aead::Nonce {
-    let mut n = [0u8; 12];
-    n[4..].copy_from_slice(data);
-    aead::Nonce::assume_unique_for_key(n)
+    let inner = sha512_parts(&[&pad, message, suffix]);
+    for byte in &mut pad {
+        *byte ^= IPAD ^ OPAD;
+    }
+    sha512_parts(&[&pad, &inner])
 }
 
 pub fn client_proof(a_pub: &[u8], b_pub: &[u8], salt: &[u8], key: &[u8]) -> [u8; 64] {
@@ -104,15 +78,6 @@ pub fn verify_server_proof(a_pub: &[u8], a_proof: &[u8], key: &[u8], b_proof: &[
     Ok(())
 }
 
-#[cfg(test)]
-fn to_hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push_str(&format!("{:02x}", b));
-    }
-    s
-}
-
 #[test]
 fn test_hkdf_extract_and_expand() {
     let salt = b"this_is_a_test_salt";
@@ -120,8 +85,8 @@ fn test_hkdf_extract_and_expand() {
     let info = b"info_string_for_hkdf";
 
     let out = hkdf_extract_and_expand(salt, ikm, info).expect("hkdf should succeed");
-    let expected_hex = "1ea4cd1362f5d5936fad9e775e27ad637f29eb30892e6cf40502aca8e74a119d";
-    assert_eq!(to_hex(&out), expected_hex);
+    let expected_hex = b"1ea4cd1362f5d5936fad9e775e27ad637f29eb30892e6cf40502aca8e74a119d";
+    assert_eq!(&crate::sha::to_hex(&out), expected_hex);
 }
 
 #[test]
