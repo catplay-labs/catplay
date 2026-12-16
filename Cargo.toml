@@ -24,6 +24,7 @@ members = [
     "c2a/catplay_decoder",
     "c2a/catplay_fb",
     "c2a/catplay_jpeg",
+    "c2a/catplay_intra",
     "c2a/catplay_raster",
     "c2a/catplay_yuv",
 
@@ -74,6 +75,9 @@ codegen-units = 1
 opt-level = 3
 
 [profile.release.package.catplay_fb]
+opt-level = 3
+
+[profile.release.package.catplay_intra]
 opt-level = 3
 
 [profile.release.package.catplay_yuv]

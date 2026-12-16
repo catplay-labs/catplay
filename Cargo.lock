@@ -633,6 +633,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "catplay_intra"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "catplay_encoder",
+ "catplay_yuv",
+ "image",
+ "insta",
+ "openh264",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "catplay_jpeg"
 version = "0.1.0"
 
