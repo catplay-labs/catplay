@@ -1,7 +1,12 @@
 use super::*;
 use crate::config::Config;
 use crate::diagnostics::Diagnostics;
-use openlife_md::Navi;
+use openlife_md::{
+    Chunk, Message, Navi, frame, service as id,
+    transport::{Multiplexed, Receiver, Sender, Transport},
+};
+use openlife_trace::{Diagnostics as Trace, Mode, Role as TraceRole};
+use tokio::io::DuplexStream;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 
@@ -261,40 +266,41 @@ async fn recording_exports_exactly_five_seconds_of_real_16khz_mono_pcm() {
     );
 }
 
-#[test]
-fn boot_snapshots_keep_first_bounded_handshake_with_debug_disabled() {
-    let (link, monitor) = fixture();
-
-    let control = |service_type, body| Message {
-        service_type,
-        body,
-        timestamp_ms: None,
+fn traced_transport(trace: &Trace, link: &CarManager, monitor: &Monitor) -> (impl Receiver, impl Sender, Multiplexed<DuplexStream>) {
+    let (md, hu) = tokio::io::duplex(8192);
+    let capture = crate::diagnostics::capture::Capture {
+        link: link.clone(),
+        monitor: monitor.clone(),
     };
-    let kinds = [
-        id::HU_PROTOCOL_VERSION,
-        id::HU_INFO,
-        id::HU_VIDEO_ENCODER_INIT,
-        id::HU_VIDEO_ENCODER_START,
-        id::HU_FEATURE_CONFIG_RESPONSE,
-        id::HU_MODULE_CONTROL,
-        id::MODULE_STATUS,
-        id::HU_DATA_SUBSCRIBE,
-        id::HU_DATA_SUBSCRIBE_START,
-        id::HU_DATA_SUBSCRIBE_STOP,
-    ];
-    let mut seen = 0;
-    for id in kinds {
-        boot_snapshot(&mut seen, &control(id, vec![0xff; 4096]), &monitor).unwrap();
-    }
-    for _ in 0..100 {
-        boot_snapshot(&mut seen, &control(id::HU_MODULE_CONTROL, vec![0xff; 4096]), &monitor).unwrap();
+    let (rx, tx) = trace.wrap(Multiplexed(md), Mode::Usb, capture).split();
+    (rx, tx, Multiplexed(hu))
+}
+
+async fn transfer(tx: &mut impl Sender, rx: &mut impl Receiver, service: u32, pts_ms: u32, body: &[u8]) {
+    let channel = service >> 16;
+    let chunk = Chunk {
+        channel,
+        body: frame::encode(channel, service, pts_ms, body),
+    };
+    let ((), received) = tokio::try_join!(tx.send(chunk), rx.recv()).unwrap();
+    assert_eq!(received.unwrap().channel, channel);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn manual_handshake_is_bounded_and_available_with_debug_disabled() {
+    let (link, monitor) = fixture();
+    let trace = Trace::new(TraceRole::Md);
+    let (mut rx, _tx, mut hu) = traced_transport(&trace, &link, &monitor);
+    transfer(&mut hu, &mut rx, id::HU_PROTOCOL_VERSION, 0, &[8, 2, 16, 0]).await;
+    for _ in 0..30 {
+        transfer(&mut hu, &mut rx, id::HU_INFO, 0, &[0xff; 4096]).await;
     }
     let status = monitor.diagnostics().status();
     assert_eq!(status["debug_mode"], false);
-    assert_eq!(status["rings"]["snapshots"]["records"], 10);
-    assert_eq!(status["rings"]["snapshots"]["truncated"], 0);
-    assert!(status["rings"]["snapshots"]["used_bytes"].as_u64().unwrap() < 8192);
-    assert!(link.hu_sample().is_none());
+    let handshake = trace.handshake().unwrap();
+    assert_eq!(handshake["frames"][0]["id"], id::HU_PROTOCOL_VERSION);
+    assert_eq!(handshake["frames"][0]["direction"], "hu_to_md");
+    assert!(handshake["omitted"].as_u64().unwrap() > 0);
     assert!(status["rings"]["protocol"].is_null());
 }
 
@@ -340,3 +346,6 @@ fn active_diagnostic_samples_do_not_enter_the_call_fifo() {
 
 #[path = "audio_probes.rs"]
 mod audio_probes;
+
+#[path = "timeline_anchors.rs"]
+mod timeline_anchors;

@@ -1,9 +1,6 @@
 use super::*;
-use openlife_md::proto::{Field, Fields, put_str};
-fn fields(body: &[u8]) -> Vec<Field<'_>> {
-    let mut fields = Fields::new(body);
-    std::iter::from_fn(|| fields.next_field()).collect()
-}
+use openlife_md::wire::{AuthenRequest, AuthenResponse, DeviceInfo, Message as _};
+
 #[tokio::test]
 async fn production_md_info_advertises_a_supported_mobile_sdk() {
     for version in [1, 2, 4] {
@@ -12,25 +9,18 @@ async fn production_md_info_advertises_a_supported_mobile_sdk() {
         hu.send(id::HU_PROTOCOL_VERSION, &[8, version, 16, 0]).await;
         hu.send(id::HU_INFO, &[]).await;
         let info = hu.expect(id::MD_INFO).await;
-        let info = fields(&info.body);
-        for (tag, expected) in [(1, "Android"), (20, "29"), (14, "CatPlay P2L")] {
-            assert!(
-                info.iter()
-                    .any(|f| matches!(f,Field::Bytes{number,value} if *number==tag && *value==expected.as_bytes()))
-            );
-        }
-        assert!(
-            info.iter()
-                .any(|f| matches!(f, Field::Varint { number: 21, value: 29 }))
-        );
-        let mut challenge = Vec::new();
-        put_str(&mut challenge, 1, "2.0;identity-check");
-        hu.send(id::HU_AUTHEN_REQUEST, &challenge).await;
+        let info = DeviceInfo::decode(info.body.as_slice()).unwrap();
+        assert_eq!(info.os.as_deref(), Some("Android"));
+        assert_eq!(info.sdk.as_deref(), Some("29"));
+        assert_eq!(info.model.as_deref(), Some("CatPlay P2L"));
+        assert_eq!(info.sdk_int, Some(29));
+        let challenge = AuthenRequest {
+            random_value: "2.0;identity-check".into(),
+        };
+        hu.send(id::HU_AUTHEN_REQUEST, &challenge.encode_to_vec())
+            .await;
         let response = hu.expect(id::MD_AUTHEN_RESPONSE).await;
-        assert!(
-            fields(&response.body)
-                .iter()
-                .any(|f| matches!(f,Field::Bytes{number:1,value} if *value==b"49034ba51334c62175d346120e2d2e84"))
-        );
+        let response = AuthenResponse::decode(response.body.as_slice()).unwrap();
+        assert_eq!(response.encrypt_value.as_deref(), Some("49034ba51334c62175d346120e2d2e84"));
     }
 }

@@ -398,7 +398,7 @@ async fn honda_pause_keeps_video_alive_and_both_foreground_signals_resume_on_idr
 
 #[tokio::test]
 async fn honda_first_init_uses_720p_and_the_configured_frame_rate_but_waits_for_start() {
-    use openlife_md::proto::{VideoEncoderInfo, decode_video_encoder_info, video_encoder_info};
+    use openlife_md::wire::{Message as _, VideoEncoderInfo};
     let mut config = Config::default();
     config.playback.max_video_fps = 25;
     let link = CarManager::new(config);
@@ -407,15 +407,16 @@ async fn honda_first_init_uses_720p_and_the_configured_frame_rate_but_waits_for_
     hu.expect(id::MD_INFO).await;
     hu.send(id::HU_STATISTIC_INFO, b"\x22\x0820772104").await;
     hu.expect(id::MODULE_STATUS).await;
-    let request = video_encoder_info(VideoEncoderInfo {
+    let request = VideoEncoderInfo {
         width: 1024,
         height: 768,
         frame_rate: 30,
-    });
-    hu.send(id::HU_VIDEO_ENCODER_INIT, &request).await;
+    };
+    hu.send(id::HU_VIDEO_ENCODER_INIT, &request.encode_to_vec())
+        .await;
     let answer = hu.expect(id::VIDEO_ENCODER_INIT_DONE).await;
     assert_eq!(
-        decode_video_encoder_info(&answer.body),
+        VideoEncoderInfo::decode(answer.body.as_slice()).unwrap(),
         VideoEncoderInfo {
             width: 1280,
             height: 720,

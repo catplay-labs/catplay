@@ -14,7 +14,6 @@ pub use timeline::AudioPath;
 pub const NORMAL_LOG_BUDGET: usize = 64 * 1024;
 pub const DEBUG_LOG_BUDGET: usize = 512 * 1024;
 pub const PROTOCOL_BUDGET: usize = 512 * 1024;
-pub const SNAPSHOT_BUDGET: usize = 16 * 1024;
 pub const EXPORT_BUDGET: usize = 128 * 1024;
 const EXPORT_LOG_BUDGET: usize = 24 * 1024;
 const EXPORT_PROTOCOL_BUDGET: usize = 32 * 1024;
@@ -305,7 +304,6 @@ struct Inner {
     debug: bool,
     log: ByteRing,
     protocol: Option<ByteRing>,
-    snapshots: ByteRing,
     events: ByteRing,
     touch: ByteRing,
     sections: BTreeMap<String, Box<[u8]>>,
@@ -328,7 +326,6 @@ impl Diagnostics {
                 capture_id: None,
                 log: ByteRing::new(NORMAL_LOG_BUDGET),
                 protocol: None,
-                snapshots: ByteRing::new(SNAPSHOT_BUDGET),
                 events: ByteRing::new(EVENT_BUDGET),
                 touch: ByteRing::new(TOUCH_COUNT * (TOUCH_RECORD_BYTES + FRAME) + size_of::<ByteRing>()),
                 sections: BTreeMap::new(),
@@ -420,31 +417,6 @@ impl Diagnostics {
             .sections
             .insert(section.into(), bytes.into_boxed_slice());
     }
-    pub fn snapshot(&self, name: &str, bytes: &[u8]) {
-        // Only explicitly supplied non-secret snapshots are retained. This never reads paths.
-        if name.is_empty()
-            || name.len() > 48
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
-            || sensitive_name(name)
-        {
-            self.rejected("snapshot rejected", &"invalid or sensitive snapshot name");
-            return;
-        }
-        let mut inner = self.inner.lock().expect("diagnostic mutex poisoned");
-        let header = format!("\n[{name}]\n");
-        let length = bytes
-            .len()
-            .min(inner.snapshots.bytes.len() - FRAME - header.len());
-        if length < bytes.len() {
-            inner.snapshots.truncated = inner.snapshots.truncated.saturating_add(1);
-        }
-        let at = inner.snapshots.begin(header.len() + length);
-        inner.snapshots.copy_in(at, header.as_bytes());
-        let next = (at + header.len()) % inner.snapshots.bytes.len();
-        inner.snapshots.copy_in(next, &bytes[..length]);
-    }
     pub fn control(&self, direction: &str, msg_id: u32, payload: &[u8]) {
         let mut inner = self.inner.lock().expect("diagnostic mutex poisoned");
         let Some(ring) = inner.protocol.as_mut() else {
@@ -476,9 +448,6 @@ impl Diagnostics {
         }
     }
     pub fn touch(&self, msg_id: u32, payload: &[u8], parsed: Value) {
-        if !matches!(msg_id, 0x68001..=0x68004 | 0x6800a..=0x6800e) {
-            return;
-        }
         let raw_len = payload.len().min(128);
         let mut hex = TextBuffer::<256>::new();
         for byte in &payload[..raw_len] {
@@ -533,7 +502,7 @@ impl Diagnostics {
             .collect();
         let mut status = json!({
             "debug_mode":inner.debug,"uptime_ms":self.start.elapsed().as_millis() as u64,
-            "rings":{"log":inner.log.metrics(),"protocol":inner.protocol.as_ref().map(ByteRing::metrics),"snapshots":inner.snapshots.metrics(),"events":inner.events.metrics(),"touch":inner.touch.metrics()},
+            "rings":{"log":inner.log.metrics(),"protocol":inner.protocol.as_ref().map(ByteRing::metrics),"events":inner.events.metrics(),"touch":inner.touch.metrics()},
             "sections":sections,"events":inner.events.values(),"touch":inner.touch.values(),"rejected_records":inner.rejected,
         });
         if tails {

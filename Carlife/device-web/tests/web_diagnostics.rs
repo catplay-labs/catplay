@@ -85,7 +85,8 @@ fn controls_touches_and_sections_have_real_bounds() {
     assert_eq!(touch.len(), 30);
     assert_eq!(touch[0]["raw_hex"], "0a");
     assert_eq!(touch[29]["parsed"]["x"], 39);
-    diagnostics.touch(999, b"not touch", json!({}));
+    diagnostics.touch(999, b"input", json!({}));
+    assert_eq!(diagnostics.status()["touch"][29]["msg_id"], 999);
     assert_eq!(diagnostics.status()["touch"].as_array().unwrap().len(), 30);
     for n in 0..MAX_SECTIONS + 5 {
         diagnostics.set_status(&format!("section{n}"), json!({"n":n}));
@@ -96,34 +97,21 @@ fn controls_touches_and_sections_have_real_bounds() {
     assert_eq!(status["sections"].as_object().unwrap().len(), MAX_SECTIONS);
     assert_eq!(status["sections"]["section0"]["n"], 999);
     assert!(serde_json::to_vec(&status).unwrap().len() < 64 * 1024);
-    diagnostics.snapshot("boot_usb", &vec![b'a'; SNAPSHOT_BUDGET * 2]);
-    assert!(
-        diagnostics.status()["rings"]["snapshots"]["used_bytes"]
-            .as_u64()
-            .unwrap()
-            < SNAPSHOT_BUDGET as u64
-    );
 }
 
 #[test]
-fn diagnostic_data_and_snapshots_exclude_pairing_secrets() {
+fn diagnostic_status_and_events_exclude_pairing_secrets() {
     let diagnostics = Diagnostics::new();
     let mut config = crate::config::Config::default();
     config.password = "PRIVATE_WIFI_SENTINEL".into();
     config.persist_dir = "/tmp/never-traverse-this-directory".into();
     diagnostics.event(json!({"state":"ready","link_key":"PRIVATE_LINK_SENTINEL","nested":{"private_key":"PRIVATE_HAP_SENTINEL"}}));
-    diagnostics.snapshot("homekit.bin", b"PRIVATE_PAIRING_SENTINEL");
-    diagnostics.snapshot("boot_usb", b"no USB mutation performed");
     diagnostics.set_status("wireless", json!({"password":"PRIVATE_STATUS_SENTINEL","stage":"ready"}));
     let config = encode(serde_json::to_value(&config).unwrap(), 16 * 1024).unwrap();
-    let inner = diagnostics.inner.lock().unwrap();
-    let snapshots = inner.snapshots.text(SNAPSHOT_BUDGET);
-    drop(inner);
     let all = [
         config,
         serde_json::to_vec(&diagnostics.status()).unwrap(),
         serde_json::to_vec(&diagnostics.export()).unwrap(),
-        snapshots,
     ]
     .concat();
     let all = String::from_utf8_lossy(&all);
@@ -131,7 +119,6 @@ fn diagnostic_data_and_snapshots_exclude_pairing_secrets() {
         "PRIVATE_WIFI_SENTINEL",
         "PRIVATE_LINK_SENTINEL",
         "PRIVATE_HAP_SENTINEL",
-        "PRIVATE_PAIRING_SENTINEL",
         "PRIVATE_STATUS_SENTINEL",
     ] {
         assert!(!all.contains(secret), "diagnostic data contains {secret}");

@@ -6,8 +6,7 @@ use crate::{
     web::DiagnosticAction,
 };
 use lycarplay_carlife_audio::{PcmReport, PcmWriter};
-use openlife_md::{HostCommand, Message, service as id};
-use openlife_md::{HostNavigation, NextTurn, RouteId, TurnDetail};
+use openlife_md::{HostCommand, HostNavigation, NextTurn, RouteId, TurnDetail};
 use serde_json::json;
 use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -286,7 +285,7 @@ impl CarManager {
                 detail: TurnDetail::TimeSeconds(0),
             },
         )))?;
-        Ok(json!({"queued":true,"subscribed":true,"msg_id":"0x10030","peer_display_confirmed":false}))
+        Ok(json!({"queued":true,"subscribed":true,"peer_display_confirmed":false}))
     }
     async fn diagnostic_duplex(&self, monitor: &Monitor) -> AppResult<serde_json::Value> {
         let mut capture = DiagnosticCapture::begin(self, monitor)?;
@@ -490,45 +489,6 @@ fn reject_busy(action: DiagnosticAction) {
     if !sent {
         log::debug!("busy hardware diagnostic requester disconnected");
     }
-}
-
-/// Retain the first bounded response of each boot kind with debug off. Repeated
-/// module/subscription traffic cannot evict that evidence.
-pub(crate) fn boot_snapshot(seen: &mut u16, message: &Message, monitor: &Monitor) -> AppResult<()> {
-    use std::fmt::Write as _;
-    let kinds = [
-        id::HU_PROTOCOL_VERSION,
-        id::HU_INFO,
-        id::HU_VIDEO_ENCODER_INIT,
-        id::HU_VIDEO_ENCODER_START,
-        id::HU_FEATURE_CONFIG_RESPONSE,
-        id::HU_MODULE_CONTROL,
-        id::MODULE_STATUS,
-        id::HU_DATA_SUBSCRIBE,
-        id::HU_DATA_SUBSCRIBE_START,
-        id::HU_DATA_SUBSCRIBE_STOP,
-    ];
-    let Some(slot) = kinds.iter().position(|id| *id == message.service_type) else {
-        return Ok(());
-    };
-    let bit = 1 << slot;
-    if *seen & bit != 0 {
-        return Ok(());
-    }
-    let length = message.body.len().min(256);
-    let mut hex = String::with_capacity(length * 2);
-    for byte in &message.body[..length] {
-        write!(hex, "{byte:02x}").expect("String hex formatting");
-    }
-    monitor.diagnostics().snapshot(
-        &format!("hu-{:x}.json", message.service_type),
-        &serde_json::to_vec(&json!({
-            "channel":1,"msg_id":message.service_type,"payload_bytes":message.body.len(),
-            "captured_bytes":length,"payload_hex":hex,"truncated":length<message.body.len()
-        }))?,
-    );
-    *seen |= bit;
-    Ok(())
 }
 
 #[cfg(test)]

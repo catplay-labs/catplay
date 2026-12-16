@@ -141,7 +141,7 @@ fn archive_requests_live_context_once_and_status_does_not_sample_it() {
         "ab".repeat(256)
     );
     let trace = format!(
-        "42 WARN openlife_md::session: carlife.command_dropped bytes=256 body={}",
+        "42 WARN openlife_md::session: carlife.command_dropped bytes=256 body={}\n43 INFO openlife_trace: [HU->MD 接收] 协议版本",
         "cd".repeat(256)
     );
     let expected = (raw.clone(), trace.clone());

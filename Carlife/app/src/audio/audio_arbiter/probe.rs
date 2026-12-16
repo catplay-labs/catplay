@@ -294,15 +294,18 @@ impl CarManager {
             probe.pcm(pcm);
         }
     }
-    pub(crate) fn probe_matches(&self, timestamp_ms: u32, pcm: &[u8]) -> bool {
+    pub(crate) fn probe_matches(&self, timestamp_ms: u32, pcm: &[u8]) -> Option<String> {
         self.arbiter()
             .voice()
             .probe
             .as_ref()
-            .is_some_and(|probe| probe.written < probe.queued && timestamp_ms == probe.written * 20 && pcm == probe.tone)
+            .filter(|probe| probe.written < probe.queued && timestamp_ms == probe.written * 20 && pcm == probe.tone)
+            .map(|probe| probe.probe_id.clone())
     }
-    pub(crate) fn probe_written(&self) {
-        if let Some(probe) = &mut self.arbiter().voice().probe {
+    pub(crate) fn probe_written(&self, probe_id: &str) {
+        if let Some(probe) = &mut self.arbiter().voice().probe
+            && probe.probe_id == probe_id
+        {
             probe.written += 1;
         }
     }

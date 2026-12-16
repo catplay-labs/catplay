@@ -276,7 +276,7 @@ async fn paused_display_suppresses_touches_but_keeps_steering_wheel_keys() {
 
 #[tokio::test]
 async fn openlife_honda_routes_two_contacts_media_and_voice_keys_once() {
-    use openlife_md::{InputEvent, Point, PointAction, proto};
+    use openlife_md::{InputEvent, Point, PointAction, proto, wire, wire::Message as _};
     let link = CarManager::new(Config::default());
     let shared = AirPlayServerShared::new();
     let (mut phone, _guard) = Phone::lock(&shared);
@@ -317,6 +317,7 @@ async fn openlife_honda_routes_two_contacts_media_and_voice_keys_once() {
         assert_eq!(phone.report().await, [0]);
         phone.ok();
     }
+    assert_eq!(diagnostics.status()["touch"], status["touch"]);
     for (module, state, expected) in [(3, 0, 2), (3, 1, 1)] {
         peer.send(id::HU_MODULE_CONTROL, &proto::ModuleControl { module, state }.encode())
             .await;
@@ -337,12 +338,16 @@ async fn openlife_honda_routes_two_contacts_media_and_voice_keys_once() {
     }
     assert_eq!(diagnostics.status()["sections"]["hid"]["voice_active"], true);
     // Bluetooth mode suppresses module controls, but not steering-wheel keys.
-    let mut mode = Vec::new();
-    proto::put_str(&mut mode, 1, "AUDIO_TRANSMISSION_MODE");
-    proto::put_int(&mut mode, 2, 1);
-    let mut body = vec![8, 1];
-    proto::put_bytes(&mut body, 2, &mode);
-    peer.send(id::HU_FEATURE_CONFIG_RESPONSE, &body).await;
+    let features = wire::FeatureConfigList {
+        count: 1,
+        entries: vec![wire::FeatureConfig {
+            key: Some("AUDIO_TRANSMISSION_MODE".into()),
+            value: Some(1),
+        }],
+        ..Default::default()
+    };
+    peer.send(id::HU_FEATURE_CONFIG_RESPONSE, &features.encode_to_vec())
+        .await;
     peer.send(id::HU_MODULE_CONTROL, &[8, 3, 16, 1]).await;
     peer.send(id::HU_MODULE_CONTROL, &[8, 3, 16, 0]).await;
     peer.send(id::TOUCH_HARD_KEY, &InputEvent::Key(0x10).encode())
