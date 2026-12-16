@@ -2246,7 +2246,7 @@ dependencies = [
 [[package]]
 name = "openlife-md"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=03b246337507eb3ac41cc22c3b05d28fcdbc787b#03b246337507eb3ac41cc22c3b05d28fcdbc787b"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=1ad111fade2c0e2142c1bae5caeda2a2a4b450b7#1ad111fade2c0e2142c1bae5caeda2a2a4b450b7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2260,7 +2260,7 @@ dependencies = [
 [[package]]
 name = "openlife-profiles"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=03b246337507eb3ac41cc22c3b05d28fcdbc787b#03b246337507eb3ac41cc22c3b05d28fcdbc787b"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=1ad111fade2c0e2142c1bae5caeda2a2a4b450b7#1ad111fade2c0e2142c1bae5caeda2a2a4b450b7"
 dependencies = [
  "openlife-md",
 ]
@@ -2268,7 +2268,7 @@ dependencies = [
 [[package]]
 name = "openlife-proto"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=03b246337507eb3ac41cc22c3b05d28fcdbc787b#03b246337507eb3ac41cc22c3b05d28fcdbc787b"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=1ad111fade2c0e2142c1bae5caeda2a2a4b450b7#1ad111fade2c0e2142c1bae5caeda2a2a4b450b7"
 dependencies = [
  "base64 0.22.1",
  "md-5",
@@ -2280,7 +2280,7 @@ dependencies = [
 [[package]]
 name = "openlife-tcp"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=03b246337507eb3ac41cc22c3b05d28fcdbc787b#03b246337507eb3ac41cc22c3b05d28fcdbc787b"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=1ad111fade2c0e2142c1bae5caeda2a2a4b450b7#1ad111fade2c0e2142c1bae5caeda2a2a4b450b7"
 dependencies = [
  "openlife-proto",
  "tokio",
@@ -2290,7 +2290,7 @@ dependencies = [
 [[package]]
 name = "openlife-usb"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=03b246337507eb3ac41cc22c3b05d28fcdbc787b#03b246337507eb3ac41cc22c3b05d28fcdbc787b"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=1ad111fade2c0e2142c1bae5caeda2a2a4b450b7#1ad111fade2c0e2142c1bae5caeda2a2a4b450b7"
 dependencies = [
  "anyhow",
  "libc 0.2.189",

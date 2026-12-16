@@ -1,3 +1,4 @@
+mod timeline;
 use crate::AppResult;
 use serde_json::{Value, json};
 use std::{
@@ -8,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+pub use timeline::AudioPath;
 
 pub const NORMAL_LOG_BUDGET: usize = 64 * 1024;
 pub const DEBUG_LOG_BUDGET: usize = 512 * 1024;
@@ -25,6 +27,7 @@ const FRAME: usize = size_of::<u32>();
 
 // The allocation AND this metadata fit within the specified budget. Length prefixes
 // live in the circular allocation; there are no per-record heap objects.
+#[derive(Clone)]
 struct ByteRing {
     bytes: Box<[u8]>,
     head: usize,
@@ -298,6 +301,7 @@ fn encode(mut value: Value, limit: usize) -> AppResult<Vec<u8>> {
 }
 
 struct Inner {
+    capture_id: Option<u64>,
     debug: bool,
     log: ByteRing,
     protocol: Option<ByteRing>,
@@ -309,6 +313,7 @@ struct Inner {
 }
 
 pub struct Diagnostics {
+    timeline: timeline::Timeline,
     start: Instant,
     inner: Mutex<Inner>,
 }
@@ -317,8 +322,10 @@ impl Diagnostics {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             start: Instant::now(),
+            timeline: Default::default(),
             inner: Mutex::new(Inner {
                 debug: false,
+                capture_id: None,
                 log: ByteRing::new(NORMAL_LOG_BUDGET),
                 protocol: None,
                 snapshots: ByteRing::new(SNAPSHOT_BUDGET),
@@ -333,8 +340,11 @@ impl Diagnostics {
         self.inner.lock().expect("diagnostic mutex poisoned").debug
     }
     pub fn set_debug(&self, enabled: bool) {
+        self.set_capture(enabled, None);
+    }
+    pub(crate) fn set_capture(&self, enabled: bool, capture_id: Option<u64>) {
         let mut inner = self.inner.lock().expect("diagnostic mutex poisoned");
-        if inner.debug == enabled {
+        if inner.debug == enabled && (!enabled || inner.capture_id == capture_id) {
             return;
         }
         // Drop large allocations before allocating replacements. Reset detail buffers at a toggle.
@@ -344,11 +354,13 @@ impl Diagnostics {
             inner.log = ByteRing::new(DEBUG_LOG_BUDGET);
             inner.protocol = Some(ByteRing::new(PROTOCOL_BUDGET));
         }
+        inner.capture_id = capture_id;
+        self.toggle_timeline(enabled, capture_id);
         inner.debug = enabled;
         let message = if enabled {
             b"debug enabled (RAM only)\n".as_slice()
         } else {
-            b"debug disabled; detail buffers freed\n".as_slice()
+            b"debug disabled; raw detail buffers freed\n".as_slice()
         };
         inner.log.push(message);
     }
@@ -502,6 +514,7 @@ impl Diagnostics {
         };
         json!({
             "schema_version":1,
+            "timeline_available":self.timeline_available(),
             "status":status,
             "log":log.export(EXPORT_LOG_BUDGET),
             "protocol":protocol.map(|context| context.export(EXPORT_PROTOCOL_BUDGET)),

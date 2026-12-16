@@ -55,10 +55,13 @@ impl Phone {
 }
 
 fn setup() -> (CarManager, AirPlayServerShared, tokio::task::JoinHandle<AppResult<()>>) {
+    setup_with_monitor(Monitor::new(Diagnostics::new()))
+}
+fn setup_with_monitor(monitor: Monitor) -> (CarManager, AirPlayServerShared, tokio::task::JoinHandle<AppResult<()>>) {
     let link = CarManager::new(Config::default());
     link.0.outlet.take_video().unwrap();
     link.0.video_enabled.store(true, Ordering::Release);
-    let task = link.0.input.spawn(Monitor::new(Diagnostics::new()));
+    let task = link.0.input.spawn(monitor);
     (link, AirPlayServerShared::new(), task)
 }
 
@@ -189,7 +192,10 @@ async fn screen_stop_and_replacement_interrupt_wait_and_require_new_down() {
 #[tokio::test]
 async fn interrupted_key_releases_only_on_original_phone() {
     for voice in [false, true] {
-        let (link, shared, worker) = setup();
+        let monitor = Monitor::new(Diagnostics::new());
+        let d = monitor.diagnostics().clone();
+        d.set_debug(true);
+        let (link, shared, worker) = setup_with_monitor(monitor);
         let (mut old, guard) = Phone::lock(&shared);
         show(&link, 1);
         link.route_input(
@@ -215,6 +221,13 @@ async fn interrupted_key_releases_only_on_original_phone() {
         link.route_input(&shared, Event::Key { code: PanelCommand::Prev });
         if voice {
             assert!(matches!(old.read().await, Command::RequestSiri(cmd) if cmd.siri_action == SiriAction::ButtonUp));
+            assert!(
+                d.timeline_snapshot()["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["fields"]["reason"] == "worker_retired")
+            );
         } else {
             assert_eq!(old.report().await, [0]);
         }
@@ -339,6 +352,18 @@ async fn openlife_honda_routes_two_contacts_media_and_voice_keys_once() {
     assert_eq!(phone.report().await, [0]);
     phone.ok();
     assert_eq!(diagnostics.status()["sections"]["hid"]["command"], "Next");
+    let timeline = diagnostics.timeline_snapshot();
+    let events = timeline["events"].as_array().unwrap();
+    let button = events
+        .iter()
+        .position(|v| v["event"] == "voice.button")
+        .unwrap();
+    let requests: Vec<_> = events[button..]
+        .iter()
+        .filter(|v| v["event"] == "RequestSiri" && v["fields"]["stage"] == "attempt")
+        .map(|v| v["fields"]["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(requests, ["ButtonDown", "ButtonUp"]);
     worker.abort();
 }
 

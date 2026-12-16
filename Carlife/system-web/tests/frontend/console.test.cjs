@@ -370,16 +370,12 @@ test('a saved override leaves the live automatic call unchanged until the next c
 test('Siri selection saves the full configuration and reports the live channel independently',async()=> {
   const html = fs.readFileSync(path.join(assets,'carlife.html'),'utf8');
   const select = html.match(/<select data-path="siri_reply_channel"[^>]*>(.*?)<\/select>/s);
-  assert.deepEqual(Array.from(select[1].matchAll(/<option value="([^"]+)">([^<]+)/g),m=>m.slice(1)),[
-    ['ch5','CH5 VR 半双工'],
-    ['ch4','CH5 → CH4 TTS 半双工'],
-    ['ch5_duplex','CH5 VR 全双工']
-  ]);
+  const labels = {auto:'自动（跟随车型）',ch5:'CH5 VR 半双工',ch4:'CH5 → CH4 TTS 半双工',ch5_duplex:'CH5 VR 全双工'};
+  assert.deepEqual(Array.from(select[1].matchAll(/<option value="([^"]+)">([^<]+)/g),m=>m.slice(1)),Object.entries(labels));
   assert.ok(select.index < html.indexOf('<details'));
 
   assert.match(html,/重启主程序.*生效/);
-  const labels = {ch5:'CH5 VR 半双工',ch4:'CH5 → CH4 TTS 半双工',ch5_duplex:'CH5 VR 全双工'};
-  for (const [active,next] of [['ch5','ch4'],['ch4','ch5_duplex'],['ch5_duplex','ch5']]) {
+  for (const [active,next] of [['auto','ch4'],['ch4','ch5_duplex'],['ch5_duplex','ch5'],['ch5','auto']]) {
     const saved = {...require('./config-fixture.cjs'),siri_reply_channel:active,ssid:'test-network',telephony_mode:'muted'};
     let live = active;
     const harness = pageHarness('carlife',async(url,options)=>{
@@ -396,10 +392,12 @@ test('Siri selection saves the full configuration and reports the live channel i
     field.value = next;
     byId('config-form').handlers.input();
     assert.match(byId('siri-help').textContent,{
+      auto:/默认跟随车型.*通用和本田.*CH4 TTS 半双工/,
       ch5:/先用 CH5 MIC 收音，再用 CH5 VR 回复/,
       ch4:/CH5 MIC 收音.*CH4 TTS 回复/,
       ch5_duplex:/CH5 VR 回复时可同时用 CH5 MIC 收音/
     }[next]);
+    if (next !== 'auto') assert.doesNotMatch(byId('siri-help').textContent,/默认/);
     assert.equal(byId('siri-saved').textContent,labels[active]);
     await byId('config-form').handlers.submit({preventDefault(){}});
     const posts = harness.calls.filter(([,options])=>options.method==='POST');

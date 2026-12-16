@@ -258,57 +258,104 @@ async fn assistant_tts_uses_the_configured_mono_sample_rate() {
 }
 
 #[tokio::test]
-async fn idle_during_tts_does_not_complete_an_assistant_end() {
+async fn finish_hands_off_before_md_closes_the_prompt() {
     let mut h = reply().await;
-    let start = Instant::now();
     h.link.stop_speech(5, true);
     h.drive();
     h.mode(SpeechMode::None);
-    h.link.voice_released();
-    tokio::time::sleep(Duration::from_millis(550)).await;
-    h.drive();
-    assert!(h.link.owns_voice(SIRI));
+    assert!(!h.link.owns_voice(SIRI));
     assert!(!h.link.arbiter().voice().ending_assistant);
+    // No further host drive is needed to close the prompt.
     next_tts(&mut h, id::NAVI_TTS_END).await;
-    assert!(start.elapsed() >= Duration::from_millis(1450));
-    wait_for_exit(&mut h, 350).await;
+    wait_for_release(&h).await;
+    h.link.open_speech(1, 6, PcmFormat::MICROPHONE);
+    h.mode(Listen);
+    h.mode(Speaking);
+    h.link.push_speech(6, &[23; 320]);
+    h.drive();
+    next_tts(&mut h, id::NAVI_TTS_INIT).await;
+    assert_eq!(next_tts(&mut h, id::NAVI_TTS_DATA).await.body, 23i16.to_le_bytes().repeat(320));
 }
 
-async fn wait_for_exit(h: &mut Hu, ms: u64) {
-    tokio::time::timeout(Duration::from_millis(ms), async {
-        loop {
-            h.drive();
-            if !h.link.owns_voice(SIRI) && !h.link.arbiter().voice().ending_assistant {
-                return;
-            }
+async fn wait_for_release(h: &Hu) {
+    tokio::time::timeout(Duration::from_millis(400), async {
+        while h.link.arbiter().voice().assistant_releases == 0 {
             h.link.arbiter().changed().await;
         }
     })
     .await
-    .expect("assistant release");
+    .expect("MD assistant release");
 }
 
 #[tokio::test]
-async fn empty_reply_waits_for_confirmation_and_exit_debounce() {
-    for expire in [true, false] {
-        let mut h = ch4().await;
-        h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
-        h.mode(Listen);
-        h.mode(Speaking);
-        h.link.stop_speech(5, true);
-        let start = Instant::now();
-        h.drive();
-        assert_eq!(h.link.arbiter().voice().ch4_pending_ends, 1);
-        if expire {
-            h.link.arbiter().voice().ch4_exit_until = Some(Instant::now());
-        }
-        h.drive();
-        assert!(h.link.owns_voice(SIRI));
-        wait_for_exit(&mut h, 900).await;
-        if !expire {
-            assert!(start.elapsed() >= Duration::from_millis(500));
-        }
-    }
+async fn empty_finish_does_not_block_or_release_the_next_reply() {
+    let mut h = ch4().await;
+    h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+    h.mode(Listen);
+    h.mode(Speaking);
+    h.link.stop_speech(5, true);
+    h.drive();
+    // Queue the new turn before MD has delivered the empty turn's None.
+    h.link.open_speech(1, 6, PcmFormat::MICROPHONE);
+    h.link.push_speech(6, &[23; 320]);
+    h.drive();
+    wait_for_release(&h).await;
+    assert!(h.link.owns_voice(SIRI));
+    next_tts(&mut h, id::NAVI_TTS_INIT).await;
+    next_tts(&mut h, id::NAVI_TTS_DATA).await;
+    h.link.push_speech(6, &[24; 320]);
+    h.drive();
+    assert_eq!(next_tts(&mut h, id::NAVI_TTS_DATA).await.body, 24i16.to_le_bytes().repeat(320));
+}
+
+#[tokio::test]
+async fn navigation_after_finish_keeps_its_first_packet() {
+    let mut h = reply().await;
+    h.link.stop_speech(5, true);
+    h.drive();
+    let (mut nav, mut samples) = h.player(8, Role::Nav, 16000);
+    samples.write(&[57; 320]);
+    nav.on_event(AudioPlayerEvent::Start);
+    nav.on_event(AudioPlayerEvent::Stop);
+    tokio::time::timeout(Duration::from_millis(600), async {
+        next_tts(&mut h, id::NAVI_TTS_END).await;
+        next_tts(&mut h, id::NAVI_TTS_INIT).await;
+        assert_eq!(next_tts(&mut h, id::NAVI_TTS_DATA).await.body, 57i16.to_le_bytes().repeat(320));
+    })
+    .await
+    .unwrap();
+    // Only the handoff is immediate. Navigation can hold its own tail.
+    next_tts(&mut h, id::NAVI_TTS_END).await;
+}
+
+#[tokio::test]
+async fn independent_recording_preempts_finish() {
+    let mut h = reply().await;
+    h.link.stop_speech(5, true);
+    h.drive();
+    let request = h.link.request_microphone();
+    h.drive();
+    tokio::time::timeout(Duration::from_millis(600), async {
+        next_tts(&mut h, id::NAVI_TTS_END).await;
+        h.peer.expect(id::MIC_RECOG_START).await;
+    })
+    .await
+    .unwrap();
+    drop(request);
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+}
+
+#[tokio::test]
+async fn changing_phone_cancels_md_tail_without_waiting_for_idle() {
+    let mut h = reply().await;
+    h.link.stop_speech(5, true);
+    h.drive();
+    h.link.record_phone(2);
+    h.drive();
+    wait_for_release(&h).await;
+    next_tts(&mut h, id::NAVI_TTS_END).await;
+    assert!(!h.link.arbiter().voice().ending_assistant);
 }
 
 #[tokio::test]
@@ -376,4 +423,48 @@ async fn full_fifo_preserves_short_reply_and_reopened_player_clock() {
         next_tts(&mut h, id::NAVI_TTS_END).await;
         assert_eq!(h.link.audio(Role::Speech).dropped.load(Ordering::Relaxed), 0);
     }
+}
+
+#[tokio::test]
+async fn finish_before_first_write_does_not_drop_the_next_spoken_segment() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.listen(5).await;
+    h.mode(Speaking);
+    h.link.push_speech(5, &[31; 320]);
+    h.link.stop_speech(5, true);
+    h.drive();
+    assert!(h.link.arbiter().voice().ch4_finished);
+    assert!(!h.link.arbiter().voice().prompt_active);
+    h.mode(SpeechMode::None);
+    h.link.open_speech(1, 6, PcmFormat::MICROPHONE);
+    h.mode(Speaking);
+    h.link.push_speech(6, &[32; 320]);
+    h.link.stop_speech(6, true);
+    h.drive();
+    next_tts(&mut h, id::NAVI_TTS_INIT).await;
+    for sample in [31i16, 32] {
+        assert_eq!(next_tts(&mut h, id::NAVI_TTS_DATA).await.body, sample.to_le_bytes().repeat(320));
+    }
+}
+
+#[tokio::test]
+async fn shutdown_after_empty_finish_waits_for_mic_release() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.listen(5).await;
+    h.mode(Speaking);
+    h.link.stop_speech(5, true);
+    h.drive();
+    assert!(h.link.arbiter().voice().ch4_finished);
+    tokio::time::timeout(Duration::from_secs(1), h.link.release_recorder())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!h.link.microphone_active());
+    assert_eq!(h.link.arbiter().voice().assistant_releases, 1);
+    h.peer.expect(id::MIC_RECORD_END).await;
+    assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
+    tokio::time::timeout(Duration::from_millis(100), h.link.release_recorder())
+        .await
+        .unwrap()
+        .unwrap();
 }

@@ -104,6 +104,11 @@ async fn diagnostics_export_is_data_only_and_does_not_enqueue_hardware_actions()
     assert!(body(&response).len() <= EXPORT_BUDGET);
     let export = value(&response);
     assert_eq!(export["schema_version"], 1);
+    assert_eq!(export["timeline_available"], true);
+    state.diagnostics.set_debug(false);
+    let timeline = exchange(state.clone(), request("GET", "/carlife/api/timeline", None)).await;
+    assert_eq!(status(&timeline), 200);
+    assert_eq!(value(&timeline)["events"][1]["event"], "capture.stop");
     assert!(
         export["protocol"]["text"]
             .as_str()
@@ -305,7 +310,7 @@ async fn siri_channel_is_saved_independently_and_applied_only_after_reload() {
     let dir = TempDir::new();
     let path = dir.0.join("config.toml");
     let (mut server, _, _) = state(path.clone());
-    for (active, next) in [("ch5", "ch4"), ("ch4", "ch5_duplex"), ("ch5_duplex", "ch5")] {
+    for (active, next) in [("auto", "ch4"), ("ch4", "ch5_duplex"), ("ch5_duplex", "ch5"), ("ch5", "auto")] {
         let get = request("GET", "/carlife/api/config", None);
         let get_status = request("GET", "/carlife/api/status", None);
         let mut desired = value(&exchange(server.clone(), get.clone()).await);
@@ -401,7 +406,7 @@ async fn factory_reset_completes_file_and_bluez_actions_before_requiring_system_
         assert_eq!(result["bluetooth_pairings_removed"], if erase { 2 } else { 0 });
         let restored = Config::load(&state.config_path, false).unwrap();
         assert_eq!(restored.telephony_mode, Config::default().telephony_mode);
-        assert_eq!(restored.siri_reply_channel, crate::config::SiriReplyChannel::Ch5);
+        assert_eq!(restored.siri_reply_channel, crate::config::SiriReplyChannel::Auto);
         for name in ["homekit_rx_db.bin", "homekit_tx_db.bin", "catplay_last_connect.txt"] {
             assert_eq!(config.persist_dir.join(name).exists(), !erase);
         }
@@ -726,4 +731,24 @@ async fn hu_sample_requires_explicit_post_and_never_enters_status_or_bundle() {
     }
     assert!(actions.try_recv().is_err());
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn new_capture_replaces_previous_timeline_even_if_stop_was_coalesced() {
+    let dir = TempDir::new();
+    let (state, _actions, _restart) = state(dir.0.join("config.toml"));
+    for id in [41, 41, 42] {
+        let response = exchange(
+            state.clone(),
+            request("POST", "/carlife/api/status", Some(&json!({"debug_mode":true,"capture_id":id}))),
+        )
+        .await;
+        assert_eq!(status(&response), 200);
+        let snapshot = state.diagnostics.timeline_snapshot();
+        assert_eq!(snapshot["capture_id"], id);
+        if id == 42 {
+            assert_eq!(snapshot["last_seq"], 1);
+        }
+        state.diagnostics.timeline("app", "test", || json!({}));
+    }
 }

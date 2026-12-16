@@ -491,6 +491,7 @@ fn authority(value: &str) -> HttpResult<String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DebugUpdate {
+    capture_id: Option<u64>,
     debug_mode: bool,
 }
 #[derive(Deserialize)]
@@ -530,10 +531,13 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
         .unwrap_or("");
     match (request.method.as_str(), path) {
         ("GET", "/api/status") => status_response(state),
+        ("GET", "/api/timeline") => Response::json_bounded(200, &state.diagnostics.timeline_snapshot(), EXPORT_BUDGET),
         ("GET", "/api/diagnostics") => Response::json_bounded(200, &state.diagnostics.export(), EXPORT_BUDGET),
         ("POST", "/api/status") => {
             let update: DebugUpdate = json_body(request)?;
-            state.diagnostics.set_debug(update.debug_mode);
+            state
+                .diagnostics
+                .set_capture(update.debug_mode, update.capture_id);
             status_response(state)
         }
         ("POST", "/api/diag/mark") => {

@@ -29,20 +29,40 @@ impl MetadataAdapter {
         }
     }
 
+    pub(crate) fn accepts_route(&self, update: &RouteGuidanceUpdate) -> bool {
+        let ids = &update.route_guidance_display_component_id;
+        ids.is_empty() || ids.contains(&self.display_id)
+    }
+
+    pub(crate) fn accepts_maneuver(&self, update: &RouteGuidanceManeuverInformation) -> bool {
+        update.route_guidance_display_component_id == self.display_id
+    }
+
+    pub(crate) fn end_reason(update: &RouteGuidanceUpdate) -> Option<&'static str> {
+        match update.route_guidance_state {
+            Some(RouteGuidanceState::NoRouteSetARouteIsNotSet) => Some("no_route"),
+            Some(RouteGuidanceState::ArrivedArrivedAtTheDestination) => Some("arrived"),
+            _ if update.source_supports_route_guidance == Some(false) => Some("unsupported_source"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn expiry_reason(&self, now: Instant) -> Option<&'static str> {
+        if self.route.stale(now) {
+            Some("stale_route")
+        } else if self.route.empty(now) && !matches!(self.route.card, TurnCard::Hidden) {
+            Some("empty_list_timeout")
+        } else {
+            None
+        }
+    }
+
     pub fn route_update(&mut self, update: &RouteGuidanceUpdate, now: Instant) -> AppResult<[Option<HostNavigation>; 2]> {
-        if !update.route_guidance_display_component_id.is_empty()
-            && !update
-                .route_guidance_display_component_id
-                .contains(&self.display_id)
-        {
+        if !self.accepts_route(update) {
             return Ok([None, None]);
         }
         let next = &mut self.route;
-        if matches!(
-            update.route_guidance_state,
-            Some(RouteGuidanceState::NoRouteSetARouteIsNotSet | RouteGuidanceState::ArrivedArrivedAtTheDestination)
-        ) || update.source_supports_route_guidance == Some(false)
-        {
+        if Self::end_reason(update).is_some() {
             let ended = next.end();
             next.supported = update.source_supports_route_guidance;
             return Ok([ended, None]);
@@ -92,7 +112,7 @@ impl MetadataAdapter {
     }
 
     pub fn maneuver_update(&mut self, update: &RouteGuidanceManeuverInformation, now: Instant) -> AppResult<Option<HostNavigation>> {
-        if update.route_guidance_display_component_id != self.display_id {
+        if !self.accepts_maneuver(update) {
             return Ok(None);
         }
         if let Some(road) = &update.after_maneuver_road_name {

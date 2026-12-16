@@ -280,10 +280,10 @@ async fn reconnect_resumes_live_siri_capture_and_discards_previous_ch5_output() 
 }
 
 #[tokio::test]
-async fn ch5_call_waits_for_the_default_assistant_release_and_shutdown_closes_both_directions() {
+async fn ch5_call_waits_for_the_ch5_half_duplex_assistant_release_and_shutdown_closes_both_directions() {
     let mut h = Hu::configured(Config {
         telephony_mode: TelephonyMode::DuplexCh5,
-        ..Default::default()
+        ..ch5_config()
     })
     .await;
     h.listen(5).await;
