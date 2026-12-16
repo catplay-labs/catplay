@@ -2,7 +2,6 @@ use core::fmt;
 use std::{path::PathBuf, time::Instant};
 
 use ab_glyph::InvalidFont;
-use image::ImageError;
 use log::{debug, warn};
 
 use crate::{Anchor, AssetCache, AssetCacheError, Canvas, DirtyRect, Surface, TextAlign, UiRect, resolve_rect};
@@ -122,8 +121,9 @@ pub enum RenderError {
     #[error("No font selected")]
     NoFontSelected,
 
+    #[cfg(feature = "export")]
     #[error("Failed to export image: {0}")]
-    ImageExportError(ImageError),
+    ImageExportError(#[from] crate::SurfaceSaveError),
 }
 
 impl Renderer {
@@ -141,10 +141,10 @@ impl Renderer {
         self.fb = Surface::new(width, height);
     }
 
-    pub fn export_to_disk(&mut self, path: PathBuf) -> Result<(), RenderError> {
-        self.fb
-            .save_surface(path.to_str().unwrap())
-            .map_err(RenderError::ImageExportError)
+    #[cfg(feature = "export")]
+    pub fn export_to_disk(&self, path: PathBuf) -> Result<(), RenderError> {
+        self.fb.save_surface(path)?;
+        Ok(())
     }
 
     pub fn execute(&mut self, ops: &[RenderOp]) -> Result<(), RenderError> {

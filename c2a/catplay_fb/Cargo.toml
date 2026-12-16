@@ -9,7 +9,7 @@ catplay_tracing = { path = "../../core/catplay_tracing" }
 catplay_tracing_macro = { path = "../../core/catplay_tracing_macro" }
 
 ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
-image = { version = "0.25.9", default-features = false, features = ["png"] }
+png = "0.18.1"
 
 log = "0.4.29"
 bytes = "1.11.0"
@@ -22,15 +22,15 @@ yuv = "0.8.9"
 x264-sys = { version = "0.2.3", optional = true }
 openh264 = { version = "0.9.3", optional = true }
 openh264-sys2 = { version = "0.9.3", optional = true }
-turbojpeg = { version = "1.4.0", default-features = false, features = [
-    "pkg-config",
-] }
+catplay_jpeg = { path = "../catplay_jpeg" }
 
 [dev-dependencies]
+image = { version = "0.25.9", default-features = false, features = ["png"] }
 insta = "1.44.3"
 openh264 = "0.9.3"
 
 [features]
+export = []
 libyuv = []
 prefer_libyuv = ["libyuv"]
 prefer_openh264 = ["openh264"]

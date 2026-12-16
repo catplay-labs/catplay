@@ -244,6 +244,7 @@ impl UiRenderer {
         self.render_and_encode_frame(self.last_state.clone(), latency, false)
     }
 
+    #[cfg(test)]
     pub fn export_img_to_disk(&mut self, path: PathBuf) -> UiResult<()> {
         self.fb.export_to_disk(path)?;
         Ok(())

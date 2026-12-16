@@ -1,9 +1,14 @@
 mod asset_cache;
 pub use catplay_raster::{Canvas, RasterCanvas, RasterError};
 mod dirty_rect;
+#[cfg(feature = "export")]
+mod export;
+#[cfg(feature = "export")]
+pub use export::SurfaceSaveError;
 mod font_renderer;
 mod keyframe_cache_file;
 mod layout;
+mod png;
 mod reclaimable_vec;
 mod renderer;
 mod surface;

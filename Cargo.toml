@@ -70,6 +70,9 @@ codegen-units = 1
 [profile.release.package.catplay_hap]
 opt-level = 3
 
+[profile.release.package.catplay_fb]
+opt-level = 3
+
 [profile.release.package.catplay_yuv]
 opt-level = 3
 

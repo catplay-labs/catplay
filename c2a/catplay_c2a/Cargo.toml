@@ -58,6 +58,7 @@ bytes = "1.11.0"
 mimalloc = { version = "0.1.46", optional = true, default-features = false }
 
 [dev-dependencies]
+catplay_fb = { path = "../catplay_fb", features = ["export"] }
 insta = "1.44.3"
 
 [target.'cfg(not(target_arch = "riscv32"))'.dependencies]

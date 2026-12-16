@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 
 use ab_glyph::{FontArc, InvalidFont, PxScale};
-use image::{ImageError, RgbaImage};
+use catplay_jpeg::DecodeError as JpegDecodeError;
 use log::debug;
-use turbojpeg::PixelFormat;
 
 use crate::{FontRenderer, Surface};
 
@@ -21,11 +20,13 @@ pub struct AssetCache {
 #[derive(thiserror::Error, Debug)]
 pub enum AssetCacheError {
     #[error("Failed to load image: {0}")]
-    Image(#[from] ImageError),
+    Io(#[from] std::io::Error),
+    #[error("Failed to decode PNG: {0}")]
+    Png(#[from] png::DecodingError),
     #[error("Failed to decode JPEG: {0}")]
-    TurboJpeg(#[from] turbojpeg::Error),
-    #[error("Failed to decode JPEG: empty buffer")]
-    TurboJpegEmptyBuffer,
+    Jpeg(#[from] JpegDecodeError),
+    #[error("Failed to decode JPEG: invalid RGBA buffer")]
+    InvalidJpegBuffer,
     #[error("Invalid font: {0}")]
     InvalidFont(#[from] InvalidFont),
     #[error("Asset not found: {0}")]
@@ -51,7 +52,7 @@ impl AssetCache {
             return Ok(());
         }
 
-        let buf = std::fs::read(path).map_err(ImageError::IoError)?;
+        let buf = std::fs::read(path)?;
         let surf = Self::decode_surface(&buf)?;
         self.img_originals.insert(id, surf);
         Ok(())
@@ -69,13 +70,11 @@ impl AssetCache {
 
     fn decode_surface(buf: &[u8]) -> Result<Surface, AssetCacheError> {
         if buf.starts_with(JPEG_MAGIC) {
-            let img = turbojpeg::decompress(buf, PixelFormat::RGBA)?;
-            let rgba = RgbaImage::from_raw(img.width as u32, img.height as u32, img.pixels).ok_or(AssetCacheError::TurboJpegEmptyBuffer)?;
-            return Ok(Surface::from_image(rgba));
+            let image = catplay_jpeg::decode_rgba(buf)?;
+            return Surface::from_rgba(image.width as i32, image.height as i32, image.pixels).ok_or(AssetCacheError::InvalidJpegBuffer);
         }
 
-        let img = image::load_from_memory(buf)?.to_rgba8();
-        Ok(Surface::from_image(img))
+        Ok(crate::png::decode(buf)?)
     }
 
     pub fn release_img(&mut self, id: &str) {
@@ -91,18 +90,17 @@ impl AssetCache {
     }
 
     pub fn get_scaled(&mut self, id: String, w: u32, h: u32) -> Result<&Surface, AssetCacheError> {
-        let key = (id.clone(), w, h);
-
-        if !self.img_scaled.contains_key(&key) {
-            let orig = self
-                .img_originals
-                .get_mut(&id)
-                .ok_or_else(|| AssetCacheError::AssetNotFound(id.clone()))?;
-            let scaled = orig.resized(w, h);
-            self.img_scaled.insert(key.clone(), scaled);
+        let original = self
+            .img_originals
+            .get(&id)
+            .ok_or_else(|| AssetCacheError::AssetNotFound(id.clone()))?;
+        if (original.width as u32, original.height as u32) == (w, h) {
+            return Ok(original);
         }
-
-        Ok(self.img_scaled.get_mut(&key).unwrap())
+        Ok(self
+            .img_scaled
+            .entry((id, w, h))
+            .or_insert_with(|| original.resized(w, h)))
     }
 
     pub fn load_font(&mut self, id: String, data: Vec<u8>) -> Result<(), AssetCacheError> {
@@ -137,5 +135,33 @@ impl AssetCache {
 impl Default for AssetCache {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Canvas;
+
+    #[test]
+    fn native_size_borrows_original_without_caching_a_copy() {
+        let mut cache = AssetCache::new();
+        cache
+            .load_buf("logo".into(), include_bytes!("../tests/fixtures/red.jpg"))
+            .unwrap();
+        let pixels = cache.img_originals["logo"].rgba().as_ptr();
+        assert_eq!(
+            cache
+                .get_scaled("logo".into(), 8, 5)
+                .unwrap()
+                .rgba()
+                .as_ptr(),
+            pixels
+        );
+        assert!(cache.img_scaled.is_empty());
+        cache.get_scaled("logo".into(), 4, 3).unwrap();
+        assert_eq!(cache.img_scaled.len(), 1);
+        cache.release_img("logo");
+        assert!(cache.get_scaled("logo".into(), 4, 3).is_err());
     }
 }
