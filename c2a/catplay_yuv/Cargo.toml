@@ -1,0 +1,10 @@
+[package]
+name = "catplay_yuv"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+catplay_raster = { path = "../catplay_raster" }
+catplay_tracing_macro = { path = "../../core/catplay_tracing_macro" }
+log = "0.4.29"
+thiserror = "2.0.18"
