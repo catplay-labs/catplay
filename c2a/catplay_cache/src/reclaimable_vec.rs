@@ -117,8 +117,10 @@ impl ReclaimableVec {
         Ok(())
     }
 
+    /// Pointer into the mapping. Contents may be reclaimed; validate before
+    /// and after reading, and keep the buffer alive while using the pointer.
     #[inline(always)]
-    pub(crate) fn as_ptr(&self) -> *const u8 {
+    pub fn as_ptr(&self) -> *const u8 {
         self.data_ptr()
     }
 
@@ -239,8 +241,10 @@ impl ReclaimableVecBuilder {
         unsafe { slice::from_raw_parts_mut(self.data_ptr(), self.capacity) }
     }
 
+    /// Pointer into the builder's writable storage; building consumes the builder
+    /// and makes the mapping reclaimable, so finish writes before calling build.
     #[inline(always)]
-    pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
         self.data_ptr()
     }
 

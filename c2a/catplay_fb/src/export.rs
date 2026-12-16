@@ -1,7 +1,7 @@
 //! Optional PNG snapshots of the framebuffer.
 use std::{fs::File, io::BufWriter, path::Path};
 
-use crate::ReclaimableVecError;
+use catplay_cache::ReclaimableVecError;
 use png::{BitDepth, ColorType, Encoder, EncodingError};
 
 use crate::{Canvas, ReclaimableSurface, Surface};

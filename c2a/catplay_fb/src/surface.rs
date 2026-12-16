@@ -1,7 +1,7 @@
 use std::mem;
 
 use crate::{Canvas, DirtyRect, FontPixelSink, RasterCanvas, RasterError};
-use crate::{ReclaimableVec, ReclaimableVecBuilder, ReclaimableVecError};
+use catplay_cache::{ReclaimableVec, ReclaimableVecBuilder, ReclaimableVecError};
 use catplay_raster::RasterLayout;
 
 enum Backing {

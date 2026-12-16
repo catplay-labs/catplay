@@ -330,6 +330,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "catplay_cache"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "libc 0.2.189",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "catplay_carplay"
 version = "0.1.0"
 dependencies = [
@@ -435,15 +444,14 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "bytes",
+ "catplay_cache",
  "catplay_jpeg",
  "catplay_raster",
  "catplay_tracing",
  "catplay_tracing_macro",
- "crc32fast",
  "exp-golomb",
  "image",
  "insta",
- "libc 0.2.189",
  "log",
  "openh264",
  "openh264-sys2",
