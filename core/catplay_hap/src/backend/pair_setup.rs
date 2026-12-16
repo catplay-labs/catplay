@@ -178,7 +178,7 @@ impl<'a> PairSetupCache<'a> {
             return self.verifier[..self.verifier_len].into();
         }
 
-        let verifier = srp::new_client()
+        let verifier = srp::Client::new()
             .compute_verifier(b"Pair-Setup", self.pin.as_bytes(), &self.salt)
             .expect("SRP verifier computation failed");
         self.verifier[..verifier.len()].copy_from_slice(&verifier);
@@ -194,7 +194,7 @@ impl<'a> PairSetupCache<'a> {
         }
 
         let verifier = self.compute_verifier();
-        let b_pub = srp::new_server()
+        let b_pub = srp::Server::new()
             .compute_public_ephemeral(&self.b, &verifier)
             .expect("SRP server public ephemeral computation failed");
         self.b_pub = b_pub;
@@ -341,7 +341,7 @@ impl PairSetup {
             .ok_or(tlv::Error::Unknown)?;
 
         let b = private_ephemeral(&b)?;
-        let verifier_key = srp::new_server()
+        let verifier_key = srp::Server::new()
             .process_reply_legacy(b, &verifier, &a_pub, Some(&b_pub))
             .inspect_err(|e| debug!("pair_setup error at process_reply: {e:?}"))
             .map_err(|_| tlv::Error::Authentication)?;
@@ -488,19 +488,9 @@ impl PairSetup {
         let mut a = [0u8; 64];
         rng.fill(&mut a).unwrap();
 
-        // let g: &'static SrpGroup = match b_pub.len() {
-        //     384 => &G_3072,
-        //     256 => &G_2048,
-        //     _ => return Err(tlv::Error::Authentication),
-        // };
-
         let a = private_ephemeral(&a)?;
-        let a_pub = srp::new_client()
-            .compute_public_ephemeral(a)
-            .map_err(|_| tlv::Error::Authentication)?;
-
-        let verifier_key = srp::new_client()
-            .process_reply(a, b"Pair-Setup", pin.as_bytes(), &salt, &b_pub)
+        let (a_pub, verifier_key) = srp::Client::new()
+            .exchange(a, b"Pair-Setup", pin.as_bytes(), &salt, &b_pub)
             .map_err(|_| tlv::Error::Authentication)?;
 
         let shared_secret = sha512(&verifier_key);

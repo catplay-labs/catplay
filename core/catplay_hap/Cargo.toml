@@ -25,11 +25,6 @@ ctr = "0.9.2"
 poly1305 = "0.8.0"
 subtle = { version = "2.6.1", default-features = false, features = ["i128"] }
 
-# SRP
-srp = "0.7.0-rc.1"
-digest = "0.11.0-rc.9"
-#num-bigint = "0.4.6"
-
 # Others
 log = "0.4.27"
 thiserror = "2.0.12"
@@ -49,14 +44,14 @@ std = [
     "catplay_tracing_macro/std",
     "dep:catplay_util",
 ]
-# If OpenSSL then OpenSSL for PairSetup, else Ring
+# Optional AES-CTR implementation and comparison benchmarks.
 openssl = ["dep:openssl", "std"]
 # Prefer fused ChaCha20-Poly1305 ASM
 chacha_fused = []
 # Prefer AF_ALG AES-CTR backend when available.
 prefers_af_alg = []
 carplay_pair_setup_cache = []
-default = ["std", "openssl", "prefers_af_alg", "carplay_pair_setup_cache"]
+default = ["std", "prefers_af_alg", "carplay_pair_setup_cache"]
 
 [dev-dependencies]
 criterion = { version = "0.8.1", default-features = false, features = [

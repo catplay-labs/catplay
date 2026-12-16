@@ -9,7 +9,7 @@ use crate::HomekitStorageFile;
 //   K = SHA512(minimal_be(S))
 //   M1 = SHA512((H(N) xor H(g)) || H(I) || salt || A || B || K)
 // A is sent as 383 bytes; only its input to the hash for u is padded.
-// Keep K and M1 literal: generating them with our SRP backends would hide the bug.
+// Keep K and M1 literal so the test stays independent of our SRP implementation.
 const CLIENT_PRIVATE: [u8; 64] = [
     0xa1, 0xaa, 0x86, 0x60, 0x4c, 0xdb, 0xf4, 0xe4, 0x14, 0x08, 0xd4, 0x53, 0xd0, 0xbe, 0x91, 0x3d, 0x9d, 0x9b, 0xf8, 0x55, 0xf9, 0xda,
     0x2c, 0x63, 0x50, 0xfe, 0x8b, 0xf1, 0x45, 0x87, 0xc0, 0x69, 0x1d, 0x86, 0xd1, 0x5d, 0xe0, 0x6a, 0x51, 0x43, 0xa2, 0x99, 0x21, 0xa5,
@@ -34,7 +34,7 @@ fn pair_setup_accepts_383_byte_public_key_from_reference_controller() {
     let storage_accessory = &*HomekitStorageFile::memory();
     let salt = [0x19; 16];
     let b = [0x24; 64];
-    let a_pub = srp::new_client()
+    let a_pub = srp::Client::new()
         .compute_public_ephemeral(&CLIENT_PRIVATE)
         .unwrap();
     // The SRP API now returns PAD384(A). Preserve the reference controller's
@@ -43,10 +43,10 @@ fn pair_setup_accepts_383_byte_public_key_from_reference_controller() {
     assert_ne!(a_pub[1], 0);
     let a_pub = a_pub[1..].to_vec();
     assert_eq!(a_pub.len(), 383, "fixture must exercise a missing leading zero");
-    let verifier = srp::new_client()
+    let verifier = srp::Client::new()
         .compute_verifier(b"Pair-Setup", CARPLAY_MAGIC_PIN.as_bytes(), &salt)
         .unwrap();
-    let b_pub = srp::new_server()
+    let b_pub = srp::Server::new()
         .compute_public_ephemeral(&b, &verifier)
         .unwrap();
     assert_eq!(b_pub.len(), 384);

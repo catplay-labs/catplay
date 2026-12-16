@@ -5,13 +5,11 @@ extern crate alloc;
 
 mod backend;
 pub mod prefetch;
-mod ring_sha512;
 mod ring_util;
 mod storage;
 mod xor_cipher;
 
 pub use backend::*;
-pub(crate) use ring_sha512::*;
 pub(crate) use ring_util::*;
 pub use storage::*;
 
