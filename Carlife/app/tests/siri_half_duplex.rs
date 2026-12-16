@@ -117,7 +117,7 @@ async fn ch4_reply_keeps_prefix_and_drops_opening_prompt() {
     let data = h.peer.expect(id::NAVI_TTS_DATA).await;
     assert_eq!(data.body.len(), 640);
     assert_eq!(&data.body[32..], 42i16.to_le_bytes().repeat(304));
-    h.peer.expect(id::NAVI_TTS_END).await;
+    siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
 }
 #[tokio::test]
 async fn retired_phone_cannot_rearm_or_receive_pcm() {
@@ -323,7 +323,7 @@ async fn ch4_reply_reopens_after_empty_first_segment_but_not_after_cancellation(
             assert_eq!(h.peer.expect(id::NAVI_TTS_DATA).await.body, 1024i16.to_le_bytes().repeat(320));
             answer.on_event(AudioPlayerEvent::Stop);
             h.drive();
-            h.peer.expect(id::NAVI_TTS_END).await;
+            siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
         }
     }
 }
