@@ -83,6 +83,9 @@ impl Delegate for Host {
             }),
         )
     }
+    fn assistant_reply_ended(&self) {
+        self.link.ch4_reply_ended();
+    }
     fn assistant_changed(&self, state: Option<openlife_md::AssistantState>) {
         if state.is_none() {
             self.link.assistant_released();

@@ -23,7 +23,7 @@ async fn reply() -> Hu {
 }
 
 // Do not let expect(DATA) silently skip an early END and a second INIT.
-async fn next_tts(h: &mut Hu, expected: u32) -> openlife_md::Message {
+pub(super) async fn next_tts(h: &mut Hu, expected: u32) -> openlife_md::Message {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let packet = h.peer.next().await;
@@ -260,31 +260,97 @@ async fn assistant_tts_uses_the_configured_mono_sample_rate() {
 #[tokio::test]
 async fn idle_during_tts_does_not_complete_an_assistant_end() {
     let mut h = reply().await;
+    let start = Instant::now();
     h.link.stop_speech(5, true);
     h.drive();
-    assert!(h.link.arbiter().voice().ending_assistant);
+    h.mode(SpeechMode::None);
     h.link.voice_released();
-    assert!(h.link.arbiter().voice().ending_assistant);
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    h.drive();
+    assert!(h.link.owns_voice(SIRI));
+    assert!(!h.link.arbiter().voice().ending_assistant);
     next_tts(&mut h, id::NAVI_TTS_END).await;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while h.link.arbiter().voice().ending_assistant {
+    assert!(start.elapsed() >= Duration::from_millis(1450));
+    wait_for_exit(&mut h, 350).await;
+}
+
+async fn wait_for_exit(h: &mut Hu, ms: u64) {
+    tokio::time::timeout(Duration::from_millis(ms), async {
+        loop {
+            h.drive();
+            if !h.link.owns_voice(SIRI) && !h.link.arbiter().voice().ending_assistant {
+                return;
+            }
             h.link.arbiter().changed().await;
         }
     })
     .await
-    .expect("assistant released after TTS end");
+    .expect("assistant release");
+}
+
+#[tokio::test]
+async fn empty_reply_waits_for_confirmation_and_exit_debounce() {
+    for expire in [true, false] {
+        let mut h = ch4().await;
+        h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+        h.mode(Listen);
+        h.mode(Speaking);
+        h.link.stop_speech(5, true);
+        let start = Instant::now();
+        h.drive();
+        assert_eq!(h.link.arbiter().voice().ch4_pending_ends, 1);
+        if expire {
+            h.link.arbiter().voice().ch4_exit_until = Some(Instant::now());
+        }
+        h.drive();
+        assert!(h.link.owns_voice(SIRI));
+        wait_for_exit(&mut h, 900).await;
+        if !expire {
+            assert!(start.elapsed() >= Duration::from_millis(500));
+        }
+    }
+}
+
+#[tokio::test]
+async fn ch4_reuses_the_open_prompt_then_listening_interrupts_it() {
+    let mut h = reply().await;
+    h.link.stop_speech(5, true);
+    h.drive();
+    h.mode(SpeechMode::None);
+    h.link.open_speech(1, 6, PcmFormat::MICROPHONE);
+    h.drive();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    h.mode(Speaking);
+    h.link.push_speech(6, &[132; 320]);
+    h.link.stop_speech(6, true);
+    h.drive();
+    assert_eq!(next_tts(&mut h, id::NAVI_TTS_DATA).await.body, 132i16.to_le_bytes().repeat(320));
+    h.mode(SpeechMode::None);
+    h.link.open_speech(1, 7, PcmFormat::MICROPHONE);
+    h.mode(Listen);
+    h.drive();
+    assert!(!h.link.arbiter().voice().ending_assistant);
+    h.link.speech_microphone(7, Some(&mut [0; 160]));
+    h.drive();
+    tokio::time::timeout(Duration::from_millis(450), async {
+        next_tts(&mut h, id::NAVI_TTS_END).await;
+        h.peer.expect(id::MIC_RECOG_START).await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.link.arbiter().voice().assistant_releases, 0);
 }
 
 #[tokio::test]
 async fn full_fifo_preserves_short_reply_and_reopened_player_clock() {
-    for reopen in [false, true] {
+    for (reopen, fill) in [(false, 5), (false, 6), (true, 6)] {
         let mut h = ch4().await;
         h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
         h.mode(Listen);
         h.mode(Speaking);
         h.link.push_speech(5, &[131; 320]);
         h.link.stop_speech(5, true);
-        for _ in 0..6 {
+        for _ in 0..fill {
             h.link
                 .send_command(HostCommand::Navigation(openlife_md::HostNavigation::SourceChanged))
                 .unwrap();
@@ -301,15 +367,13 @@ async fn full_fifo_preserves_short_reply_and_reopened_player_clock() {
         next_tts(&mut h, id::NAVI_TTS_INIT).await;
         let first = next_tts(&mut h, id::NAVI_TTS_DATA).await;
         assert_eq!(first.body, 131i16.to_le_bytes().repeat(320));
-        next_tts(&mut h, id::NAVI_TTS_END).await;
         if reopen {
             h.drive();
-            next_tts(&mut h, id::NAVI_TTS_INIT).await;
             let second = next_tts(&mut h, id::NAVI_TTS_DATA).await;
             assert_eq!(second.body, 132i16.to_le_bytes().repeat(320));
             assert_eq!(second.timestamp_ms, Some(0));
-            next_tts(&mut h, id::NAVI_TTS_END).await;
         }
+        next_tts(&mut h, id::NAVI_TTS_END).await;
         assert_eq!(h.link.audio(Role::Speech).dropped.load(Ordering::Relaxed), 0);
     }
 }

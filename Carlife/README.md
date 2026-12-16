@@ -94,7 +94,7 @@ Queue counts and successful USB writes show how far data traveled through the ad
 
 ## Sources and notices
 
-- [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb) is the upstream base of [this fork](https://github.com/kuailezhiyuan/catplay). The [application manifest](app/Cargo.toml) pins [OpenLife `4be5561`](https://github.com/kuailezhiyuan/openlife-rs/commit/4be55611bf54f2d1ad7f1aba6efc5c24e959e858) for CarLife sessions, profiles, USB and TCP.
+- [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb) is the upstream base of [this fork](https://github.com/kuailezhiyuan/catplay). The [application manifest](app/Cargo.toml) pins [OpenLife `03b2463`](https://github.com/kuailezhiyuan/openlife-rs/commit/03b246337507eb3ac41cc22c3b05d28fcdbc787b) for CarLife sessions, profiles, USB and TCP.
 - [Notices](provenance/NOTICE), [historical source revisions](provenance/source-revisions.json) and [protocol references](provenance/protocol-upstreams.json) document earlier imports and adaptations.
 - [RCS and CSM credits](carplay-rcs/NOTICE.md) cover DiPlay and xcertplay. The [connection font notice](app/assets/NOTICE) identifies the Noto Sans CJK SC subset and its [license](app/assets/OFL.txt).
 
