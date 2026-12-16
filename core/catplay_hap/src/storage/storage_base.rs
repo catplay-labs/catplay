@@ -1,11 +1,11 @@
 #[cfg(feature = "std")]
 extern crate std;
 
+use crate::Ed25519KeyPair;
 use alloc::{string::String, sync::Arc, vec::Vec};
 #[cfg(feature = "std")]
 use catplay_util::ArcBox;
 use core::fmt::Write;
-use ring::signature::{Ed25519KeyPair, KeyPair};
 use uuid::Uuid;
 
 pub trait HomekitIdentity: Sync + Send {

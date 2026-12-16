@@ -1,5 +1,5 @@
+use catplay_hap::sha::sha256_parts;
 use catplay_hap::srp::{self, Error};
-use ring::digest::{Context, SHA256};
 
 #[test]
 fn reference_transcripts_with_and_without_cached_public_value() {
@@ -40,11 +40,8 @@ fn reference_transcripts_with_and_without_cached_public_value() {
             .unwrap();
         assert_eq!(combined_a, a_pub);
         assert_eq!(combined_key, key);
-        let mut transcript = Context::new(&SHA256);
-        for bytes in [verifier.as_ref(), &a_pub, &b_pub, &key] {
-            transcript.update(bytes);
-        }
-        assert_eq!(transcript.finish().as_ref(), expected_hash);
+        let transcript = sha256_parts(&[verifier.as_ref(), &a_pub, &b_pub, &key]);
+        assert_eq!(transcript, expected_hash);
         assert_eq!(
             key,
             server

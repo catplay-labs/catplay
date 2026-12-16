@@ -11,8 +11,8 @@ use std::{
     sync::Mutex,
 };
 
+use crate::Ed25519KeyPair;
 use log::{debug, error, info, warn};
-use ring::{rand::SystemRandom, signature::Ed25519KeyPair};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -86,10 +86,8 @@ impl HomekitStorage for HomekitStorageFile {
 }
 
 fn random_identity() -> (Uuid, Vec<u8>) {
-    let rng = SystemRandom::new();
-
     let uuid = Uuid::new_v4();
-    let keypair_pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
+    let keypair_pkcs8 = Ed25519KeyPair::generate_pkcs8()
         .expect("failed to generate keypair")
         .as_ref()
         .to_vec();

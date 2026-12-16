@@ -6,8 +6,7 @@ use ctr::Ctr128BE;
 use log::debug;
 
 use crate::{
-    key32_from_vec,
-    ring_util::{create_x25519_key_ephermal, create_x25519_pubkey, x25519_agree_ephermal},
+    curve25519::EphemeralPrivateKey,
     sha::{sha1_salt, sha256_salt},
 };
 
@@ -64,12 +63,8 @@ impl MfiSapSuccess {
 #[allow(clippy::large_enum_variant)]
 pub enum MfiSapSession {
     ServerStart,
-    ClientStart {
-        client_secret: ring::agreement::EphemeralPrivateKey,
-    },
-    Finish {
-        success: MfiSapSuccess,
-    },
+    ClientStart { client_secret: EphemeralPrivateKey },
+    Finish { success: MfiSapSuccess },
 }
 
 impl MfiSapSession {
@@ -78,10 +73,8 @@ impl MfiSapSession {
     }
 
     pub fn client() -> Result<(Self, Vec<u8>), String> {
-        let client_secret = create_x25519_key_ephermal().map_err(|_| "failed to generate keypair")?;
-        let client_pubkey = client_secret
-            .compute_public_key()
-            .map_err(|_| "failed to compute public key")?;
+        let client_secret = EphemeralPrivateKey::generate().map_err(|_| "failed to generate keypair")?;
+        let client_pubkey = client_secret.compute_public_key();
 
         let mut request = Vec::with_capacity(33);
         request.push(1);
@@ -122,34 +115,17 @@ impl MfiSapSession {
     }
 
     fn handle_client_request(mfi: Arc<dyn MfiDevice>, body: &[u8]) -> Result<(Self, Vec<u8>), String> {
-        if body.len() != 33 {
-            return Err("invalid msg len".into());
-        }
-
-        let version = body[0];
-        let client_pubkey = &body[1..33];
-
-        let step = MfiSapStep::Start {
-            _version: version,
-            client_pubkey: client_pubkey.try_into().unwrap(),
-        };
-
-        match step {
-            MfiSapStep::Start { client_pubkey, .. } => Self::handle_m1(mfi, &client_pubkey),
-        }
+        let MfiSapStep::Start { client_pubkey, .. } = Self::parse(body)?;
+        Self::handle_m1(mfi, client_pubkey)
     }
 
-    fn handle_m1(mfi: Arc<dyn MfiDevice>, client_pubkey: &[u8]) -> Result<(Self, Vec<u8>), String> {
-        let Some(client_pubkey) = key32_from_vec(client_pubkey) else {
-            return Err("invalid key len".into());
-        };
+    fn handle_m1(mfi: Arc<dyn MfiDevice>, client_pubkey: [u8; 32]) -> Result<(Self, Vec<u8>), String> {
+        let server_secret = EphemeralPrivateKey::generate().map_err(|_| "failed to generate keypair")?;
+        let server_pubkey = server_secret.compute_public_key();
 
-        let server_secret = create_x25519_key_ephermal().map_err(|_| "failed to generate keypair")?;
-        let server_pubkey = server_secret
-            .compute_public_key()
-            .map_err(|_| "failed to compute public key")?;
-
-        let shared_secret = x25519_agree_ephermal(server_secret, &create_x25519_pubkey(&client_pubkey)).map_err(|_| "ECDH failed")?;
+        let shared_secret = server_secret
+            .agree(&client_pubkey)
+            .map_err(|_| "ECDH failed")?;
 
         let mut aes_key = [0u8; 16];
         let mut aes_iv = [0u8; 16];
@@ -199,14 +175,12 @@ impl MfiSapSession {
         ))
     }
 
-    fn handle_server_response(client_secret: ring::agreement::EphemeralPrivateKey, body: &[u8]) -> Result<(Self, Vec<u8>), String> {
+    fn handle_server_response(client_secret: EphemeralPrivateKey, body: &[u8]) -> Result<(Self, Vec<u8>), String> {
         if body.len() < 40 {
             return Err("invalid msg len".into());
         }
 
-        let Some(server_pubkey) = key32_from_vec(&body[..32]) else {
-            return Err("invalid key len".into());
-        };
+        let server_pubkey = body[..32].try_into().unwrap();
 
         let cert_len = u32::from_be_bytes(body[32..36].try_into().unwrap()) as usize;
         let sig_len_offset = 36usize
@@ -229,7 +203,9 @@ impl MfiSapSession {
         }
 
         let certificate = body[36..sig_len_offset].to_vec();
-        let shared_secret = x25519_agree_ephermal(client_secret, &create_x25519_pubkey(&server_pubkey)).map_err(|_| "ECDH failed")?;
+        let shared_secret = client_secret
+            .agree(&server_pubkey)
+            .map_err(|_| "ECDH failed")?;
 
         let mut aes_key = [0u8; 16];
         let mut aes_iv = [0u8; 16];

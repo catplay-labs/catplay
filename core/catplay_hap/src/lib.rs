@@ -4,13 +4,13 @@
 extern crate alloc;
 
 mod backend;
+mod curve25519;
 pub mod prefetch;
-mod ring_util;
 mod storage;
 mod xor_cipher;
 
 pub use backend::*;
-pub(crate) use ring_util::*;
+pub use curve25519::{Curve25519Error, Ed25519KeyPair};
 pub use sha::{sha1_salt, sha256_salt, sha512, sha512_parts};
 pub use storage::*;
 

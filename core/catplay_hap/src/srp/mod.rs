@@ -8,8 +8,8 @@
 //! ARM NEON and x86-64 BMI2 + ADX have specialized Montgomery kernels.
 
 mod buffer;
+use crate::sha::sha512_parts;
 pub use buffer::{BufferTooSmall, SmallVec};
-use ring::digest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -140,15 +140,9 @@ impl Server {
 // Padding belongs to u's hash transcript, independently of the wire encoding
 // used by the peer in the HAP proofs. Keep S's minimal encoding unchanged.
 fn hash_public_ephemerals(a_pub: &[u8], b_pub: &[u8]) -> [u8; 64] {
-    let zeros = [0; MODULUS_BYTES];
-    let mut hash = digest::Context::new(&digest::SHA512);
-    for public in [a_pub, b_pub] {
-        if public.len() < zeros.len() {
-            hash.update(&zeros[..zeros.len() - public.len()]);
-        }
-        hash.update(public);
-    }
-    hash.finish().as_ref().try_into().unwrap()
+    const ZEROS: [u8; MODULUS_BYTES] = [0; MODULUS_BYTES];
+    let padding = |len| &ZEROS[..MODULUS_BYTES.saturating_sub(len)];
+    sha512_parts(&[padding(a_pub.len()), a_pub, padding(b_pub.len()), b_pub])
 }
 
 fn identity_username(username: &[u8]) -> &[u8] {
@@ -158,16 +152,6 @@ fn identity_username(username: &[u8]) -> &[u8] {
 fn compute_x(username: &[u8], password: &[u8], salt: &[u8]) -> Scalar {
     let identity_hash = sha512_parts(&[username, b":", password]);
     hash_to_scalar(&[salt, &identity_hash])
-}
-
-fn sha512_parts(parts: &[&[u8]]) -> [u8; 64] {
-    let mut ctx = digest::Context::new(&digest::SHA512);
-    for part in parts {
-        ctx.update(part);
-    }
-    let mut out = [0u8; 64];
-    out.copy_from_slice(ctx.finish().as_ref());
-    out
 }
 
 fn hash_to_scalar(parts: &[&[u8]]) -> Scalar {

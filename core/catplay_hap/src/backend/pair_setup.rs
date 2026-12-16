@@ -6,10 +6,6 @@ use alloc::{
 };
 use catplay_tracing_macro::trace_time;
 use log::debug;
-use ring::{
-    rand::{SecureRandom, SystemRandom},
-    signature::KeyPair,
-};
 use uuid::Uuid;
 
 use crate::{
@@ -19,7 +15,7 @@ use crate::{
         tlv::Method,
     },
     chacha::{HomeKitChaChaNonce, HomeKitCipher},
-    create_ed25519_pubkey, key32_from_vec,
+    curve25519::create_ed25519_pubkey,
     sha::sha512,
     storage::HomekitStorage,
     tlv::TlvContainer,
@@ -152,12 +148,11 @@ pub struct PairSetupCache<'a> {
 }
 
 impl<'a> PairSetupCache<'a> {
-    pub fn random(pin: &'a str) -> Self {
-        let rng = SystemRandom::new();
+    pub fn random(pin: &'a str) -> Result<Self, tlv::Error> {
         let mut salt = [0u8; 16];
-        rng.fill(&mut salt).unwrap();
+        getrandom::fill(&mut salt).map_err(|_| tlv::Error::Unknown)?;
         let mut b = [0u8; 64];
-        rng.fill(&mut b).unwrap();
+        getrandom::fill(&mut b).map_err(|_| tlv::Error::Unknown)?;
 
         let mut me = Self {
             salt,
@@ -171,7 +166,7 @@ impl<'a> PairSetupCache<'a> {
         };
         me.compute_verifier();
         me.compute_public_ephemeral();
-        me
+        Ok(me)
     }
 
     pub fn compute_verifier(&mut self) -> Vec<u8> {
@@ -207,7 +202,7 @@ impl<'a> PairSetupCache<'a> {
 
 #[test]
 fn generate_cache() {
-    let cache = PairSetupCache::random(CARPLAY_MAGIC_PIN);
+    let cache = PairSetupCache::random(CARPLAY_MAGIC_PIN).unwrap();
 
     println!("const CARPLAY_CACHE: PairSetupCache = PairSetupCache {{");
     println!("  salt: {:?},", cache.salt);
@@ -300,7 +295,7 @@ impl PairSetup {
 
         let mut cache = CARPLAY_CACHE;
         if cache.pin != pin || !cfg!(feature = "carplay_pair_setup_cache") {
-            cache = PairSetupCache::random(&pin);
+            cache = PairSetupCache::random(&pin)?;
         } else {
             debug!("pair setup M1: using cached salt/b/verifier to speed-up pairing flow");
         }
@@ -386,7 +381,7 @@ impl PairSetup {
             .ok_or(tlv::Error::Unknown)?;
         let device_pubkey_raw = sub_tlv
             .get(&(Type::PublicKey as u8))
-            .and_then(|v| key32_from_vec(v))
+            .and_then(|v| v.as_slice().try_into().ok())
             .ok_or(tlv::Error::Unknown)?;
 
         let device_pubkey = create_ed25519_pubkey(&device_pubkey_raw);
@@ -485,9 +480,8 @@ impl PairSetup {
             .remove(&(Type::PublicKey as u8))
             .ok_or(tlv::Error::Unknown)?;
 
-        let rng = SystemRandom::new();
         let mut a = [0u8; 64];
-        rng.fill(&mut a).unwrap();
+        getrandom::fill(&mut a).map_err(|_| tlv::Error::Unknown)?;
 
         let a = private_ephemeral(&a)?;
         let (a_pub, verifier_key) = srp::Client::new()
@@ -590,7 +584,7 @@ impl PairSetup {
             .ok_or(tlv::Error::Unknown)?;
         let accessory_pubkey_raw = sub_tlv
             .get(&(Type::PublicKey as u8))
-            .and_then(|v| key32_from_vec(v))
+            .and_then(|v| v.as_slice().try_into().ok())
             .ok_or(tlv::Error::Unknown)?;
         let signature = sub_tlv
             .get(&(Type::Signature as u8))
