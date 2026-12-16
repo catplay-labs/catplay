@@ -96,3 +96,6 @@ opt-level = 3
 
 [profile.release.package.catplay_opus]
 opt-level = 3
+
+[profile.release.package.catplay_audio]
+opt-level = 3

@@ -256,6 +256,8 @@ version = "0.1.0"
 dependencies = [
  "alac",
  "bitflags",
+ "catplay_aac",
+ "catplay_opus",
  "catplay_ring",
  "fdk-aac",
  "fdk-aac-sys",

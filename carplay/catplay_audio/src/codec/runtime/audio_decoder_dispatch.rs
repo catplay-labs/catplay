@@ -22,6 +22,10 @@ pub struct AudioDecoderDispatch {
 
 #[derive(thiserror::Error, Clone, Debug)]
 pub enum CodecDispatchError {
+    #[error("{0}")]
+    Native(#[from] super::NativeCodecError),
+    #[error("backend {0:?} is unavailable for {1:?}")]
+    BackendUnavailable(super::CodecBackend, AudioCodec),
     #[cfg(any(feature = "aac_enc", feature = "aac_dec"))]
     #[error("{0}")]
     Aac(#[from] AacError),
@@ -38,6 +42,8 @@ pub enum CodecDispatchError {
     UnsupportedCodec(AudioCodec, AudioCodec),
 }
 enum Dispatch {
+    #[cfg(any(feature = "rust_aac_dec", feature = "rust_opus_dec"))]
+    Native(Box<dyn AudioDecoder<Error = super::NativeCodecError, Sample = i16>>),
     #[cfg(feature = "aac_dec")]
     Aac(AacDecoder),
     #[cfg(feature = "alac")]
@@ -53,6 +59,8 @@ impl AudioDecoder for Dispatch {
 
     fn output_type(&self) -> AudioStreamBasicDescription {
         match self {
+            #[cfg(any(feature = "rust_aac_dec", feature = "rust_opus_dec"))]
+            Dispatch::Native(native) => native.output_type(),
             #[cfg(feature = "aac_dec")]
             Dispatch::Aac(dec) => dec.output_type(),
             #[cfg(feature = "alac")]
@@ -65,6 +73,8 @@ impl AudioDecoder for Dispatch {
 
     fn decode(&mut self, data: &[u8], output: &mut [Self::Sample]) -> Result<(usize, usize), Self::Error> {
         match self {
+            #[cfg(any(feature = "rust_aac_dec", feature = "rust_opus_dec"))]
+            Dispatch::Native(native) => Ok(native.decode(data, output)?),
             #[cfg(feature = "aac_dec")]
             Dispatch::Aac(dec) => Ok(dec.decode(data, output)?),
             #[cfg(feature = "alac")]
@@ -77,6 +87,8 @@ impl AudioDecoder for Dispatch {
 
     fn conceal_lost_packet(&mut self, output: &mut [Self::Sample]) -> Result<usize, Self::Error> {
         match self {
+            #[cfg(any(feature = "rust_aac_dec", feature = "rust_opus_dec"))]
+            Dispatch::Native(native) => Ok(native.conceal_lost_packet(output)?),
             #[cfg(feature = "aac_dec")]
             Dispatch::Aac(dec) => Ok(dec.conceal_lost_packet(output)?),
             #[cfg(feature = "alac")]
@@ -89,20 +101,29 @@ impl AudioDecoder for Dispatch {
 }
 
 impl AudioDecoderDispatch {
-    pub fn has_runtime_support(codec: AudioCodec) -> bool {
-        match codec {
-            AudioCodec::LinearPcm => true,
-            AudioCodec::AppleLossless => cfg!(feature = "alac"),
-            AudioCodec::Mpeg4Aac | AudioCodec::Mpeg4AacEld => cfg!(feature = "aac_dec"),
-            AudioCodec::Opus => cfg!(feature = "opus_dec"),
+    /// Construct the requested backend without applying factory preferences or fallback.
+    pub fn new_with_backend(
+        asbd: AudioStreamBasicDescription,
+        backend: super::CodecBackend,
+        options: super::CodecOptions,
+    ) -> Result<Self, CodecDispatchError> {
+        if backend == super::CodecBackend::C || asbd.format == AudioCodec::LinearPcm {
+            return Self::new_with_c(asbd);
+        }
+        #[cfg(any(feature = "rust_aac_dec", feature = "rust_opus_dec"))]
+        {
+            return Ok(Self {
+                codec: Dispatch::Native(crate::codec::native::decoder(asbd, options)?),
+            });
+        }
+        #[cfg(not(any(feature = "rust_aac_dec", feature = "rust_opus_dec")))]
+        {
+            let _ = options;
+            Err(CodecDispatchError::BackendUnavailable(backend, asbd.format))
         }
     }
-}
 
-impl AudioDecoderFactory for AudioDecoderDispatch {
-    type Error = CodecDispatchError;
-
-    fn new(asbd: AudioStreamBasicDescription) -> Result<Self, Self::Error> {
+    fn new_with_c(asbd: AudioStreamBasicDescription) -> Result<Self, CodecDispatchError> {
         let codec = match asbd.format {
             AudioCodec::LinearPcm => Dispatch::Pcm(PcmDecoder::new(asbd)?),
             #[cfg(feature = "alac")]
@@ -115,6 +136,50 @@ impl AudioDecoderFactory for AudioDecoderDispatch {
             _ => return Err(CodecDispatchError::UnsupportedCodec(asbd.format, AudioCodec::LinearPcm)),
         };
         Ok(Self { codec })
+    }
+
+    /// Probe the exact configuration, including backend availability and codec limits.
+    /// This performs codec construction and may allocate; retain a constructed codec on hot paths.
+    pub fn supports_configuration(input: AudioStreamBasicDescription, backend: super::CodecBackend, options: super::CodecOptions) -> bool {
+        Self::new_with_backend(input, backend, options).is_ok()
+    }
+
+    /// Coarse backend capability. Constructors additionally validate rate, channels and mode.
+    pub fn has_runtime_support_with_backend(codec: AudioCodec, backend: super::CodecBackend) -> bool {
+        Self::backends(codec).supports(backend)
+    }
+
+    pub fn has_runtime_support(codec: AudioCodec) -> bool {
+        let backends = Self::backends(codec);
+        backends.c || backends.rust
+    }
+
+    fn backends(codec: AudioCodec) -> super::Backends {
+        match codec {
+            AudioCodec::LinearPcm => super::Backends::PCM,
+            AudioCodec::Mpeg4Aac | AudioCodec::Mpeg4AacEld => super::Backends {
+                c: cfg!(feature = "aac_dec"),
+                rust: cfg!(feature = "rust_aac_dec"),
+                prefer_rust: cfg!(feature = "prefer_rust_aac_dec"),
+            },
+            AudioCodec::Opus => super::Backends {
+                c: cfg!(feature = "opus_dec"),
+                rust: cfg!(feature = "rust_opus_dec"),
+                prefer_rust: cfg!(feature = "prefer_rust_opus_dec"),
+            },
+            AudioCodec::AppleLossless => super::Backends {
+                c: cfg!(feature = "alac"),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+impl AudioDecoderFactory for AudioDecoderDispatch {
+    type Error = CodecDispatchError;
+
+    fn new(asbd: AudioStreamBasicDescription) -> Result<Self, Self::Error> {
+        Self::backends(asbd.format).create(|backend| Self::new_with_backend(asbd, backend, super::CodecOptions::default()))
     }
 }
 
@@ -132,5 +197,44 @@ impl AudioDecoder for AudioDecoderDispatch {
 
     fn decode(&mut self, data: &[u8], output: &mut [Self::Sample]) -> Result<(usize, usize), Self::Error> {
         self.codec.decode(data, output)
+    }
+}
+
+#[test]
+fn factory_selects_the_requested_backend_for_carplay_profiles() {
+    use super::{CodecBackend, CodecOptions};
+    let backend = |instance: AudioDecoderDispatch| match instance.codec {
+        #[cfg(any(feature = "rust_aac_dec", feature = "rust_opus_dec"))]
+        Dispatch::Native(_) => CodecBackend::NativeRust,
+        _ => CodecBackend::C,
+    };
+    for asbd in super::carplay_profiles() {
+        let (c, rust, prefer_rust) = if asbd.format.is_aac() {
+            (
+                cfg!(feature = "aac_dec"),
+                cfg!(feature = "rust_aac_dec"),
+                cfg!(feature = "prefer_rust_aac_dec"),
+            )
+        } else {
+            (
+                cfg!(feature = "opus_dec"),
+                cfg!(feature = "rust_opus_dec"),
+                cfg!(feature = "prefer_rust_opus_dec"),
+            )
+        };
+        let expected = if prefer_rust || (rust && !c) {
+            Some(CodecBackend::NativeRust)
+        } else {
+            c.then_some(CodecBackend::C)
+        };
+        assert_eq!(AudioDecoderDispatch::new(asbd).map(backend).ok(), expected, "{asbd:?}");
+        for (requested, enabled) in [(CodecBackend::C, c), (CodecBackend::NativeRust, rust)] {
+            assert_eq!(
+                AudioDecoderDispatch::has_runtime_support_with_backend(asbd.format, requested),
+                enabled
+            );
+            let result = AudioDecoderDispatch::new_with_backend(asbd, requested, CodecOptions::default());
+            assert_eq!(result.map(backend).ok(), enabled.then_some(requested), "{asbd:?}");
+        }
     }
 }

@@ -29,7 +29,7 @@ struct FdkEncoder {
 unsafe impl Send for FdkEncoder {}
 
 impl FdkEncoder {
-    fn new(aot: fdk_aac_sys::AUDIO_OBJECT_TYPE, rate: u32, channels: u8, eld: bool) -> Result<Self, AacError> {
+    fn new(aot: fdk_aac_sys::AUDIO_OBJECT_TYPE, rate: u32, channels: u8, eld: bool, bitrate: u32) -> Result<Self, AacError> {
         let mut handle = ptr::null_mut();
         let result = unsafe { fdk_aac_sys::aacEncOpen(&mut handle, 0, 2) };
         check_fdk(result)?;
@@ -37,7 +37,7 @@ impl FdkEncoder {
 
         let params: [(fdk_aac_sys::AACENC_PARAM, u32); 7] = [
             (fdk_aac_sys::AACENC_PARAM_AACENC_AOT, aot as u32),
-            (fdk_aac_sys::AACENC_PARAM_AACENC_BITRATE, 128_000),
+            (fdk_aac_sys::AACENC_PARAM_AACENC_BITRATE, bitrate),
             (fdk_aac_sys::AACENC_PARAM_AACENC_BITRATEMODE, 0),
             (fdk_aac_sys::AACENC_PARAM_AACENC_SAMPLERATE, rate),
             (fdk_aac_sys::AACENC_PARAM_AACENC_TRANSMUX, 0),
@@ -115,6 +115,16 @@ impl AudioEncoderFactory for AacEncoder {
     type Error = AacError;
 
     fn new(input: AudioStreamBasicDescription, output: AudioStreamBasicDescription) -> Result<Self, Self::Error> {
+        Self::new_with_bitrate(input, output, 128_000)
+    }
+}
+
+impl AacEncoder {
+    pub fn new_with_bitrate(
+        input: AudioStreamBasicDescription,
+        output: AudioStreamBasicDescription,
+        bitrate: u32,
+    ) -> Result<Self, AacError> {
         let (aot, eld) = match output.format {
             AudioCodec::Mpeg4Aac => (fdk_aac_sys::AUDIO_OBJECT_TYPE_AOT_AAC_LC, false),
             AudioCodec::Mpeg4AacEld => (fdk_aac_sys::AUDIO_OBJECT_TYPE_AOT_ER_AAC_ELD, true),
@@ -134,7 +144,7 @@ impl AudioEncoderFactory for AacEncoder {
             1 | 2 => (),
             _ => return Err(AacError::Unknown),
         }
-        let encoder = FdkEncoder::new(aot, input.sample_rate, channels, eld)?;
+        let encoder = FdkEncoder::new(aot, input.sample_rate, channels, eld, bitrate)?;
         let info = encoder.info()?;
         if eld && (info.confSize < 3 || info.confBuf[2] & 0x10 == 0) {
             return Err(AacError::Encoder("FDK did not apply the AAC-ELD 480-sample frameLengthFlag".into()));
