@@ -1,6 +1,6 @@
 //! One set of OpenLife ports per head unit connection.
 use crate::config::{SiriReplyChannel, TelephonyMode};
-use crate::{AppResult, diagnostics::capture::Observed, monitor::Monitor, proxy_rpc::car_manager::CarManager};
+use crate::{AppResult, diagnostics::capture::Capture, monitor::Monitor, proxy_rpc::car_manager::CarManager};
 use catplay_carplay::carplay_rx::sink::AirPlayServerShared;
 use openlife_md::{
     AssistantMode, CallMode, Command, PanelInput, Ports, SessionBehavior, SessionHandle, SessionState, Subscriptions,
@@ -116,11 +116,13 @@ impl Delegate for Host {
         self.link.voice_released();
     }
     fn event(&self, event: link::Event) {
-        self.link.observe_event(event, &self.monitor);
+        if let Some(active) = event.tbt_subscription() {
+            self.link.0.tbt_subscribed.store(active, Ordering::Release);
+        }
     }
     fn connected(&self, handle: SessionHandle) {
         *self.link.0.session.lock().expect("session mutex poisoned") = Some(handle);
-        self.link.0.handshake.reset();
+        self.link.0.trace.reset_handshake();
     }
     fn session(&self, up: bool) {
         self.link
@@ -211,12 +213,14 @@ impl Host {
             }
         }
         let _boundary = Boundary(diagnostics);
-        let transport = Observed {
+        let transport = self.link.0.trace.wrap(
             inner,
-            link: self.link.clone(),
-            monitor: self.monitor.clone(),
-            seen: 0,
-        };
+            self.link.trace_mode(),
+            Capture {
+                link: self.link.clone(),
+                monitor: self.monitor.clone(),
+            },
+        );
         let ports = Ports {
             input: Arc::new(self.clone()),
             delegate: self,

@@ -1,11 +1,7 @@
 //! Coordinates the selected iPhone with the independently reconnecting HU.
 use super::{car_to_iphone::Input, metadata::Metadata};
 use crate::{AppResult, config::Config, monitor::Monitor, web::DiagnosticAction};
-use crate::{
-    audio::AudioArbiter,
-    carlife_output::session::Host,
-    diagnostics::{capture::Stats, hu_sample::Handshake},
-};
+use crate::{audio::AudioArbiter, carlife_output::session::Host};
 use crate::{
     connection_ui::{ConnectionUi, DisplaySource, UiState, VideoSource, state_label},
     pairing::Pairing,
@@ -27,7 +23,7 @@ use tokio::sync::{mpsc, watch};
 
 pub(crate) struct Inner {
     diagnostics: std::sync::OnceLock<Arc<crate::diagnostics::Diagnostics>>,
-    pub(crate) handshake: Handshake,
+    pub(crate) trace: openlife_trace::Diagnostics,
     arbiter: AudioArbiter,
     config: Config,
     pub(crate) next_call: watch::Sender<crate::config::TelephonyMode>,
@@ -35,7 +31,6 @@ pub(crate) struct Inner {
     pub(crate) outlet: Arc<Outlet>,
     pub(super) sink: Arc<Sink>,
     pub(crate) session: Mutex<Option<SessionHandle>>,
-    pub(crate) stats: Stats,
     pub(super) idr_requested: AtomicBool,
     start: Instant,
     pub(crate) ready: AtomicBool,
@@ -69,12 +64,11 @@ impl CarManager {
         let outlet = Arc::new(Outlet::new());
         Self(Arc::new(Inner {
             diagnostics: Default::default(),
-            handshake: Default::default(),
+            trace: openlife_trace::Diagnostics::new(openlife_trace::Role::Md),
             arbiter: AudioArbiter::new(&config),
             sink: outlet.sink(),
             outlet,
             session: Mutex::default(),
-            stats: Default::default(),
             idr_requested: AtomicBool::new(false),
             renderer: None,
             next_call: watch::Sender::new(config.telephony_mode),
@@ -211,7 +205,7 @@ impl CarManager {
         }
     }
     pub(crate) fn hu_sample(&self) -> Option<serde_json::Value> {
-        self.0.handshake.export()
+        self.0.trace.handshake()
     }
     pub async fn run(
         &self,
@@ -383,7 +377,7 @@ impl CarManager {
         } else {
             "Connecting"
         };
-        diagnostics.set_status("carlife_transport", self.0.stats.status(self.config().carlife_transport));
+        diagnostics.set_status("carlife_transport", self.0.trace.status(self.trace_mode()));
         diagnostics.set_status(
             "connection_ui",
             json!({

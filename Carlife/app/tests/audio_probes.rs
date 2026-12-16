@@ -285,7 +285,7 @@ async fn paused_music_allows_a_probe_and_resume_reopens_the_player() {
 // write acknowledgement until the test releases it.
 #[tokio::test]
 async fn a_queued_media_frame_does_not_advance_the_probe_clock() {
-    use crate::diagnostics::capture::Observed;
+    use crate::diagnostics::capture::Capture;
     use openlife_md::{Chunk, frame, transport::Sender};
     struct Queued(Option<oneshot::Receiver<()>>);
     impl Sender for Queued {
@@ -314,12 +314,14 @@ async fn a_queued_media_frame_does_not_advance_the_probe_clock() {
         })
         .collect::<Vec<_>>();
     let (complete, ack) = oneshot::channel();
-    let mut transport = Observed {
-        inner: Queued(Some(ack)),
-        link: link.clone(),
-        monitor,
-        seen: 0,
-    };
+    let mut transport = link.0.trace.wrap_sender(
+        Queued(Some(ack)),
+        link.trace_mode(),
+        Capture {
+            link: link.clone(),
+            monitor,
+        },
+    );
     let frame = Chunk {
         channel: 3,
         body: frame::encode(3, id::MEDIA_DATA, 0, &data),
@@ -328,10 +330,11 @@ async fn a_queued_media_frame_does_not_advance_the_probe_clock() {
     // Poll the fake transport without yielding to the real peer's FIFO.
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(writing.as_mut().poll(&mut cx).is_pending());
-    assert!(link.probe_matches(0, &data));
+    link.probe_written("previous-probe");
+    assert_eq!(link.probe_matches(0, &data).as_deref(), Some("blocked"));
     complete.send(()).unwrap();
     writing.await.unwrap();
-    assert!(!link.probe_matches(0, &data));
+    assert!(link.probe_matches(0, &data).is_none());
 }
 
 #[tokio::test]
