@@ -4,11 +4,10 @@ use std::{
 };
 
 use bytes::BytesMut;
+use catplay_cache::{KeyframeCacheEntry, KeyframeCacheFile, KeyframeCacheFileError, KeyframeCacheKey};
 use catplay_carplay::video::{AvccConfig, AvccConfigExtended, EncodedVideoFrame, NalChunk, Pts};
-use catplay_fb::{
-    Canvas, H264FrameBuffer, H264FrameBufferError, KeyframeCacheEntry, KeyframeCacheFile, KeyframeCacheFileError, KeyframeCacheKey,
-    RenderError, Renderer,
-};
+use catplay_fb::{Canvas, RenderError, Renderer};
+use catplay_intra::{IntraEncoder, IntraError};
 use catplay_tracing_macro::trace_time;
 use log::{info, warn};
 
@@ -20,7 +19,6 @@ pub struct UiRenderer {
     fps: u32,
     dpi: f32,
     fb: Renderer,
-    h264: Option<H264FrameBuffer>,
     headers: BytesMut,
     last_state: UiState,
     persist_dir: Option<PathBuf>,
@@ -29,7 +27,7 @@ pub struct UiRenderer {
 #[derive(thiserror::Error, Debug)]
 pub enum UiError {
     #[error("H264 error: {0}")]
-    H264(#[from] H264FrameBufferError),
+    H264(#[from] IntraError),
     #[error("Rendering error: {0}")]
     Render(#[from] RenderError),
     #[error("I/O error: {0}")]
@@ -39,8 +37,6 @@ pub enum UiError {
 pub type UiResult<T> = Result<T, UiError>;
 
 impl UiRenderer {
-    const RELEASE_ENCODER_MEMORY: bool = true;
-
     pub fn new(width: i32, height: i32, fps: u32, dpi: f32, persist_dir: Option<PathBuf>) -> UiResult<Self> {
         Ok(Self {
             width,
@@ -48,17 +44,10 @@ impl UiRenderer {
             fps,
             dpi,
             fb: Renderer::new(width, height, dpi),
-            h264: None,
             last_state: UiState::Hidden,
             headers: BytesMut::new(),
             persist_dir,
         })
-    }
-
-    fn release_encoder(&mut self) {
-        if Self::RELEASE_ENCODER_MEMORY {
-            self.h264.take();
-        }
     }
 
     fn render_framebuffer(&mut self, state: UiState, reset: bool) -> UiResult<()> {
@@ -88,18 +77,11 @@ impl UiRenderer {
 
     fn encode(&mut self) -> UiResult<BytesMut> {
         let mut out = BytesMut::new();
-        // Lazy-init encoder
-        if self.h264.is_none() {
-            self.h264
-                .replace(H264FrameBuffer::new(self.width, self.height, self.fps as _)?);
-        }
-        let h264 = self.h264.as_mut().unwrap();
-        h264.update_rgba(Canvas::as_rgba(self.fb.framebuffer()), &mut out)?;
+        let mut encoder = IntraEncoder::new(self.width, self.height, self.fps as _)?;
+        encoder.update_rgba(Canvas::as_rgba(self.fb.framebuffer()), &mut out)?;
 
         self.headers.clear();
-        h264.get_headers(&mut self.headers)?;
-        // Release memory taken by encoder (X264 + YUV shadow buffer)
-        self.release_encoder();
+        encoder.get_headers(&mut self.headers)?;
         Ok(out)
     }
 
@@ -292,7 +274,7 @@ fn test_rendered_frame_can_be_serialized_by_transmitter() {
         )
         .unwrap();
 
-    assert!(!frame.data.is_empty(), "x264 must emit the first frame without requiring a flush");
+    assert!(!frame.data.is_empty(), "intra must emit the first frame without requiring a flush");
 
     ScreenFrame::video_proxied(frame, 4, &MediaClockSession::new())
         .expect("renderer output must be accepted by the transmitter NAL serializer");
