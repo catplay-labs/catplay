@@ -48,7 +48,7 @@ System services initialize the radio and manage BlueZ, D-Bus, the Wi-Fi access p
 | --- | --- |
 | `carlife_transport` | `"usb"` by default. For a desktop TCP peer, select `"tcp_listen"`. Seven channel ports listen on `carlife_tcp_bind` (default `127.0.0.1`) without the AOA outer frame. |
 | `telephony_mode` | `"auto"` (default, unverified on a vehicle) selects the mode from the head-unit profile (currently `"downlink_only"` for both generic and Honda `20772104`). Explicit modes remain: `"downlink_only"` plays calls on CH4; `"duplex_ch3_ch5"` and `"duplex_ch4_ch5"` play calls on CH3 or CH4 and capture the microphone on CH5; `"duplex_ch5"` plays on CH5 VR while capturing on CH5 MIC (unverified on a vehicle); `"muted"` disables call audio. Saving `telephony_mode` takes effect on the next call and stays fixed during an active call; Siri and other settings still require a restart as before. The web console shows the effective telephony mode and its automatic/manual source. |
-| `siri_reply_channel` | `"ch5"` (default) captures on CH5 MIC first, then replies on CH5 VR. `"ch4"` captures on CH5 MIC first, then replies on CH4 TTS. `"ch5_duplex"` keeps CH5 MIC capture active during CH5 VR replies when the phone requests recording and the head unit supports it (unverified on a vehicle). |
+| `siri_reply_channel` | `"auto"` (default) follows the head-unit profile. Both the generic and Honda `20772104` profiles currently use half-duplex CH4 TTS. Saved manual selections are preserved. `"ch5"` captures on CH5 MIC first, then replies on CH5 VR. `"ch4"` captures on CH5 MIC first, then replies on CH4 TTS. `"ch5_duplex"` keeps CH5 MIC capture active during CH5 VR replies when the phone requests recording and the head unit supports it (unverified on a vehicle). |
 | `playback.max_video_fps` | 15–30 frames per second, default 30. |
 
 ### Web console
@@ -94,7 +94,7 @@ Queue counts and successful USB writes show how far data traveled through the ad
 
 ## Sources and notices
 
-- [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb) is the upstream base of [this fork](https://github.com/kuailezhiyuan/catplay). The [application manifest](app/Cargo.toml) pins [OpenLife `03b2463`](https://github.com/kuailezhiyuan/openlife-rs/commit/03b246337507eb3ac41cc22c3b05d28fcdbc787b) for CarLife sessions, profiles, USB and TCP.
+- [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb) is the upstream base of [this fork](https://github.com/kuailezhiyuan/catplay). The [application manifest](app/Cargo.toml) pins [OpenLife `1ad111f`](https://github.com/kuailezhiyuan/openlife-rs/commit/1ad111fade2c0e2142c1bae5caeda2a2a4b450b7) for CarLife sessions, profiles, USB and TCP.
 - [Notices](provenance/NOTICE), [historical source revisions](provenance/source-revisions.json) and [protocol references](provenance/protocol-upstreams.json) document earlier imports and adaptations.
 - [RCS and CSM credits](carplay-rcs/NOTICE.md) cover DiPlay and xcertplay. The [connection font notice](app/assets/NOTICE) identifies the Noto Sans CJK SC subset and its [license](app/assets/OFL.txt).
 

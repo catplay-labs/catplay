@@ -267,6 +267,7 @@ impl Input {
                 let queue = current.borrow_and_update().clone();
                 if let Some(queue) = queue {
                     let mut worker = Worker {
+                        monitor: &monitor,
                         phone: &queue.phone,
                         touch_up: None,
                         key_up: None,
@@ -299,6 +300,7 @@ fn siri(siri_action: SiriAction) -> Command {
 }
 
 struct Worker<'a> {
+    monitor: &'a Monitor,
     phone: &'a AirPlayReceiverHandleRef,
     touch_up: Option<Command>,
     key_up: Option<Command>,
@@ -308,7 +310,15 @@ impl Drop for Worker<'_> {
     fn drop(&mut self) {
         // Never wait for the retiring phone or send its releases to a new one.
         for up in self.key_up.take().into_iter().chain(self.touch_up.take()) {
+            let siri = matches!(&up, Command::RequestSiri(_));
             self.phone.send_command_and_forget(up);
+            if siri {
+                self.monitor.diagnostics().timeline(
+                    "app->phone",
+                    "RequestSiri",
+                    || serde_json::json!({"action":"ButtonUp","stage":"fire_and_forget","reason":"worker_retired"}),
+                );
+            }
         }
     }
 }
@@ -323,15 +333,29 @@ impl Worker<'_> {
     }
 
     async fn key(&mut self, down: Command, up: Command, delay: Duration, monitor: &Monitor) -> AppResult<()> {
+        let request = matches!(&down, Command::RequestSiri(_));
+        let trace = |action: &str, stage: &str| {
+            if request {
+                monitor
+                    .diagnostics()
+                    .timeline("app->phone", "RequestSiri", || serde_json::json!({"action":action,"stage":stage}));
+            }
+        };
         self.key_up = Some(up);
-        match self.send(down).await {
+        trace("ButtonDown", "attempt");
+        let result = self.send(down).await;
+        trace("ButtonDown", if result.is_ok() { "response_ok" } else { "failed" });
+        match result {
             Ok(()) if !delay.is_zero() => tokio::time::sleep(delay).await,
             Ok(()) => {}
             Err(error) => monitor.error("send CarLife key down to iPhone", &error),
         }
         // The phone may have received DOWN even if its response timed out.
         let up = self.key_up.take().expect("paired key release");
-        self.send(up).await
+        trace("ButtonUp", "attempt");
+        let result = self.send(up).await;
+        trace("ButtonUp", if result.is_ok() { "response_ok" } else { "failed" });
+        result
     }
 
     async fn step(&mut self, queue: &PhoneInput, monitor: &Monitor) {

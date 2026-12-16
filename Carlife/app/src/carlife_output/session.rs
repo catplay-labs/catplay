@@ -73,6 +73,7 @@ impl Delegate for Host {
             })
             .with_audio_config(move |audio| {
                 audio.assistant = match link.config().siri_reply_channel {
+                    SiriReplyChannel::Auto => audio.assistant,
                     SiriReplyChannel::Ch5 => AssistantMode::VrHalfDuplex,
                     SiriReplyChannel::Ch4 => AssistantMode::TtsHalfDuplex,
                     SiriReplyChannel::Ch5Duplex => AssistantMode::VrFullDuplex,
@@ -83,10 +84,8 @@ impl Delegate for Host {
             }),
         )
     }
-    fn assistant_reply_ended(&self) {
-        self.link.ch4_reply_ended();
-    }
     fn assistant_changed(&self, state: Option<openlife_md::AssistantState>) {
+        self.link.timeline("MD->app","assistant.changed",||json!({"state":state.map(|s|json!({"mode":format!("{:?}",s.mode),"microphone":s.microphone_active,"reply":s.reply_active}))}));
         if state.is_none() {
             self.link.assistant_released();
         }
@@ -124,6 +123,8 @@ impl Delegate for Host {
         self.link.0.handshake.reset();
     }
     fn session(&self, up: bool) {
+        self.link
+            .timeline("MD->app", "session.ready", || json!({"up":up}));
         self.link.0.ready.store(up, Ordering::Release);
         self.link.arbiter().wake();
         if up {
@@ -178,6 +179,15 @@ impl link::Input for Host {
             PanelInput::VoiceKey(active) => Event::VoiceKey { active },
             PanelInput::Command(code) => Event::Key { code },
         };
+        match &event {
+            Event::VoiceKey { active } => self
+                .link
+                .timeline("HU->app", "voice.button", || json!({"active":active})),
+            Event::Key { code: Command::Siri } => self
+                .link
+                .timeline("HU->app", "voice.button", || json!({"command":"Siri"})),
+            _ => {}
+        }
         self.link.route_input(&self.shared, event);
         Box::pin(std::future::ready(Ok(())))
     }
@@ -190,6 +200,17 @@ impl link::Input for Host {
 }
 impl Host {
     pub(crate) async fn run_transport(&self, inner: impl Transport) -> AppResult<()> {
+        self.link
+            .bind_diagnostics(self.monitor.diagnostics().clone());
+        let diagnostics = self.monitor.diagnostics();
+        diagnostics.timeline_session(true);
+        struct Boundary<'a>(&'a crate::diagnostics::Diagnostics);
+        impl Drop for Boundary<'_> {
+            fn drop(&mut self) {
+                self.0.timeline_session(false);
+            }
+        }
+        let _boundary = Boundary(diagnostics);
         let transport = Observed {
             inner,
             link: self.link.clone(),

@@ -350,6 +350,8 @@ async fn restore_only_replays_metadata_from_the_current_phone() {
 async fn openlife_honda_start_can_overtake_a_host_update_then_replays_the_consumed_turn() {
     let (link, monitor, handle) = fixture();
     let mut peer = Peer::connect(&link).await;
+    let diagnostics = peer.monitor.diagnostics().clone();
+    diagnostics.set_debug(true);
     let mut receiver = phone(&link, &monitor);
     let mut nav = receiver.open_iap2().await.unwrap();
     guide(&mut nav, &handle, 300).await;
@@ -401,9 +403,19 @@ async fn openlife_honda_start_can_overtake_a_host_update_then_replays_the_consum
     expect_hide(&mut peer).await;
     assert_eq!(
         next_hud_message(&mut peer).await.body,
-        proto::module_status(proto::NAVI_MODULE, proto::NAVI_STOP)
+        proto::module_status(proto::NAVI_MODULE, proto::NAVI_IDLE)
     );
     assert_no_turn_replay(&mut peer).await;
+    let trace = diagnostics.timeline_snapshot();
+    let modules = timeline_fields(&trace, "MODULE_STATUS");
+    assert!(modules.iter().any(|m| m["modules"] == json!([[2, 1]])));
+    assert_eq!(modules.last().unwrap()["modules"], json!([[2, 0]]));
+    assert_eq!(timeline_fields(&trace, "HU_DATA_SUBSCRIBE_START")[0]["modules"], json!([0]));
+    assert!(!timeline_fields(&trace, "HU_DATA_SUBSCRIBE_STOP").is_empty());
+    let turns = timeline_fields(&trace, "NEXT_TURN");
+    assert_eq!(turns[0]["action"], 1);
+    assert_eq!(turns.last().unwrap()["action"], 3);
+    assert!(turns.iter().all(|m| m["stage"] == "written"));
 }
 
 async fn assert_no_turn_replay(peer: &mut Peer) {
@@ -494,6 +506,8 @@ async fn expect_hide(peer: &mut Peer) {
 #[tokio::test]
 async fn full_queue_retries_pending_hide_and_arrival_without_another_phone_update() {
     let (link, monitor, handle) = fixture();
+    link.bind_diagnostics(monitor.diagnostics().clone());
+    monitor.diagnostics().set_debug(true);
     let mut receiver = phone(&link, &monitor);
     let mut nav = receiver.open_iap2().await.unwrap();
     guide(&mut nav, &handle, 20).await;
@@ -539,14 +553,28 @@ async fn full_queue_retries_pending_hide_and_arrival_without_another_phone_updat
     expect_hide(&mut peer).await;
     assert_eq!(
         next_hud_message(&mut peer).await.body,
-        proto::module_status(proto::NAVI_MODULE, proto::NAVI_STOP)
+        proto::module_status(proto::NAVI_MODULE, proto::NAVI_IDLE)
     );
+    let snapshot = monitor.diagnostics().timeline_snapshot();
+    for kind in ["TurnPending", "TurnHidden", "RouteEnded"] {
+        let attempts = timeline_fields(&snapshot, "navigation.enqueue")
+            .into_iter()
+            .filter(|fields| fields["kind"] == kind)
+            .collect::<Vec<_>>();
+        assert_eq!(attempts.len(), 2, "{kind}");
+        assert_eq!(attempts[0]["result"], "full");
+        assert_eq!(attempts[1]["result"], "sent");
+        assert_eq!(attempts[1]["route_id"], 1);
+    }
+    assert_eq!(timeline_fields(&snapshot, "iap2.route").last().unwrap()["end"], "arrived");
 }
 
 #[tokio::test]
 async fn full_queue_withdraws_the_old_phone_then_shows_only_the_latest_turn() {
     use crate::proxy_rpc::nav::NavSession;
     let (link, monitor, handle) = fixture();
+    link.bind_diagnostics(monitor.diagnostics().clone());
+    monitor.diagnostics().set_debug(true);
     // Open synchronously so the peer cannot drain the FIFO during replacement.
     let open = |phone| -> CsmSessionBox { Box::new(NavSession::new(Arc::new(UnusedMfi), monitor.clone(), link.clone(), phone)) };
     let mut old = open(1);
@@ -568,7 +596,7 @@ async fn full_queue_withdraws_the_old_phone_then_shows_only_the_latest_turn() {
     expect_hide(&mut peer).await;
     assert_eq!(
         next_hud_message(&mut peer).await.body,
-        proto::module_status(proto::NAVI_MODULE, proto::NAVI_STOP)
+        proto::module_status(proto::NAVI_MODULE, proto::NAVI_IDLE)
     );
     link.drive_metadata().unwrap();
     // Route start and the first SHOW's focus nudge.
@@ -580,6 +608,22 @@ async fn full_queue_withdraws_the_old_phone_then_shows_only_the_latest_turn() {
     }
     let turn = NextTurn::decode_time(&next_hud_message(&mut peer).await.body).unwrap();
     assert_eq!((turn.action, turn.remaining_distance), (1, 50));
+    let snapshot = monitor.diagnostics().timeline_snapshot();
+    let sent = timeline_fields(&snapshot, "navigation.enqueue")
+        .into_iter()
+        .filter(|fields| fields["result"] == "sent")
+        .map(|fields| (fields["kind"].as_str().unwrap(), fields["epoch"].as_u64().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sent,
+        [
+            ("RouteStarted", 0),
+            ("TurnChanged", 0),
+            ("SourceChanged", 0),
+            ("RouteStarted", 1),
+            ("TurnChanged", 1)
+        ]
+    );
 }
 
 #[tokio::test]
@@ -655,7 +699,7 @@ async fn honda_focuses_before_first_show_then_updates_across_a_split_turn() {
 }
 
 #[tokio::test]
-async fn arrival_hides_then_stops_navi_before_the_final_prompt_finishes() {
+async fn arrival_hides_then_idles_navi_before_the_final_prompt_finishes() {
     use openlife_md::Navi;
     let (link, monitor, handle) = fixture();
     let mut receiver = phone(&link, &monitor);
@@ -692,15 +736,15 @@ async fn arrival_hides_then_stops_navi_before_the_final_prompt_finishes() {
     .unwrap();
     let stop = next_hud_message(&mut peer).await;
     assert_eq!(stop.service_type, id::MODULE_STATUS);
-    assert_eq!(stop.body, proto::module_status(proto::NAVI_MODULE, proto::NAVI_STOP));
+    assert_eq!(stop.body, proto::module_status(proto::NAVI_MODULE, proto::NAVI_IDLE));
     link.sink().navi(Navi::Pcm {
         timestamp_ms: 20,
         data: vec![2; 640],
     });
     link.sink().navi(Navi::Ended);
     // Use the subscription reply as a barrier after Ch4 ends. No second NAVI
-    // transition or stale turn should be sent while the final prompt drains.
-    tokio::time::timeout(Duration::from_secs(1), async {
+    // transition or stale turn should be sent during the 1500 ms navigation tail.
+    tokio::time::timeout(Duration::from_secs(3), async {
         for expected in [id::NAVI_TTS_DATA, id::NAVI_TTS_END, id::DATA_SUBSCRIBE_DONE] {
             loop {
                 let message = peer.next().await;
@@ -754,4 +798,258 @@ async fn reconnect_does_not_deliver_a_route_withdrawn_during_handshake() {
     })
     .await;
     assert!(stale.is_err(), "stale route: {stale:?}");
+}
+
+fn timeline_fields<'a>(snapshot: &'a serde_json::Value, event: &str) -> Vec<&'a serde_json::Value> {
+    snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["event"] == event)
+        .map(|entry| &entry["fields"])
+        .collect()
+}
+
+#[tokio::test]
+async fn navigation_timeline_preserves_delta_presence_filters_and_redacts_text() {
+    let (link, monitor, handle) = fixture();
+    let diagnostics = monitor.diagnostics();
+    link.bind_diagnostics(diagnostics.clone());
+    let mut receiver = phone(&link, &monitor);
+    let mut nav = receiver.open_iap2().await.unwrap();
+    guide(&mut nav, &handle, 111).await;
+    assert!(diagnostics.timeline_snapshot().is_null());
+
+    diagnostics.set_debug(true);
+    let missing = RouteGuidanceUpdate {
+        current_road_name: Some("PRIVATE_ROAD".into()),
+        destination_name: Some("PRIVATE_DESTINATION".into()),
+        source_name: Some("PRIVATE_SOURCE".into()),
+        ..Default::default()
+    };
+    let empty = RouteGuidanceUpdate {
+        route_guidance_maneuver_current_list: Some(vec![].into()),
+        current_road_name: Some(String::new()),
+        source_supports_route_guidance: Some(true),
+        ..Default::default()
+    };
+    let filtered = RouteGuidanceUpdate {
+        route_guidance_display_component_id: vec![u16::MAX; 100],
+        route_guidance_maneuver_current_list: Some(vec![u16::MAX; 200].into()),
+        route_guidance_state: Some(RouteGuidanceState::NoRouteSetARouteIsNotSet),
+        source_supports_route_guidance: Some(false),
+        ..Default::default()
+    };
+    for delta in [missing, empty, filtered] {
+        nav.respond(delta.into(), handle.clone()).await.unwrap();
+    }
+    let detail = RouteGuidanceManeuverInformation {
+        route_guidance_display_component_id: 42,
+        index: 9,
+        after_maneuver_road_name: Some("PRIVATE_AFTER".into()),
+        maneuver_description: Some("PRIVATE_DESCRIPTION".into()),
+        ..Default::default()
+    };
+    nav.respond(detail.into(), handle.clone()).await.unwrap();
+    assert!(link.metadata_state().route_active());
+    let _fresh = receiver.open_iap2().await.unwrap();
+    guide(&mut nav, &handle, 222).await;
+    diagnostics.set_debug(false);
+    let snapshot = diagnostics.timeline_snapshot();
+    let routes = timeline_fields(&snapshot, "iap2.route");
+    assert_eq!(routes.len(), 4);
+    assert_eq!(routes[0].get("maneuvers"), Some(&serde_json::Value::Null));
+    assert!(routes[0]["supported"].is_null());
+    assert_eq!(routes[1]["maneuvers"], json!([]));
+    assert_eq!(routes[1]["road_bytes"], 0);
+    assert_eq!(routes[1]["supported"], true);
+    assert_eq!(routes[2]["filter"], "display_id");
+    assert_eq!(routes[2]["display_count"], 100);
+    assert_eq!(routes[2]["maneuver_count"], 200);
+    assert_eq!(routes[2]["display_ids"].as_array().unwrap().len(), 8);
+    assert_eq!(routes[2]["maneuvers"].as_array().unwrap().len(), 8);
+    assert_eq!(routes[2]["route_state"], 0);
+    assert_eq!(routes[2]["supported"], false);
+    assert_eq!(routes[3]["filter"], "stale_epoch");
+    assert_eq!(routes[3]["epoch"], routes[0]["epoch"]);
+    let details = timeline_fields(&snapshot, "iap2.maneuver");
+    assert_eq!(details[0]["filter"], "display_id");
+    assert_eq!(details[0]["index"], 9);
+    assert_eq!(details[1]["filter"], "stale_epoch");
+    assert_eq!(details[1]["maneuver_type"], 2);
+    let generated = timeline_fields(&snapshot, "navigation.generated");
+    assert_eq!(generated.len(), 2, "{generated:?}");
+    assert_eq!(generated[0]["kind"], "TurnChanged");
+    assert_eq!(generated[0]["remaining_m"], 111);
+    assert_eq!(generated[1]["kind"], "SourceChanged");
+    assert_eq!(generated[1]["reason"], "iap2_open");
+    assert!(timeline_fields(&snapshot, "navigation.enqueue").is_empty());
+    for entry in snapshot["events"].as_array().unwrap() {
+        assert!(entry["fields"].to_string().len() <= 768);
+    }
+    assert!(!snapshot.to_string().contains("PRIVATE_"));
+    assert!(!diagnostics.export().to_string().contains("PRIVATE_"));
+    guide(&mut nav, &handle, 333).await;
+    assert_eq!(diagnostics.timeline_snapshot()["events"], snapshot["events"]);
+}
+
+#[tokio::test]
+async fn navigation_timeline_tracks_replacement_retry_and_closed_fifo() {
+    let (link, monitor, handle) = fixture();
+    let diagnostics = monitor.diagnostics();
+    link.bind_diagnostics(diagnostics.clone());
+    let mut peer = Peer::connect(&link).await;
+    let mut receiver = phone(&link, &monitor);
+    let mut nav = receiver.open_iap2().await.unwrap();
+    diagnostics.set_debug(true);
+    fill_host_queue(&link);
+    guide(&mut nav, &handle, 100).await;
+    guide(&mut nav, &handle, 50).await;
+    for _ in 0..20 {
+        link.drive_metadata().unwrap();
+    }
+    let snapshot = diagnostics.timeline_snapshot();
+    let generated = timeline_fields(&snapshot, "navigation.generated");
+    assert_eq!(generated.len(), 3);
+    assert_eq!(generated[0]["kind"], "RouteStarted");
+    assert_eq!(generated[1]["kind"], "TurnChanged");
+    assert_eq!(generated[1]["remaining_m"], 100);
+    assert_eq!(generated[2]["remaining_m"], 50);
+    let discarded = timeline_fields(&snapshot, "navigation.discarded");
+    assert_eq!(discarded.len(), 1);
+    assert_eq!(discarded[0]["kind"], "TurnChanged");
+    assert_eq!(discarded[0]["reason"], "replaced");
+    let pending = timeline_fields(&snapshot, "navigation.enqueue");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["result"], "full");
+    assert_eq!(pending[0]["kind"], "RouteStarted");
+    expect_marker(&mut peer).await;
+    link.drive_metadata().unwrap();
+    let snapshot = diagnostics.timeline_snapshot();
+    let attempts = timeline_fields(&snapshot, "navigation.enqueue");
+    assert_eq!(attempts.len(), 3);
+    assert_eq!(attempts[1]["result"], "sent");
+    assert_eq!(attempts[1]["kind"], "RouteStarted");
+    assert!(attempts[1]["retries"].as_u64().unwrap() >= 20);
+    assert_eq!(attempts[2]["kind"], "TurnChanged");
+    assert_eq!(attempts[2]["result"], "sent");
+    assert_eq!(attempts[2]["route_id"], 1);
+    assert_eq!(attempts[2]["retries"], 0);
+    let session = link.session().unwrap();
+    drop(peer);
+    session.closed().await;
+    // During reconnect ready is published before restore_metadata binds the next FIFO.
+    link.0
+        .ready
+        .store(true, std::sync::atomic::Ordering::Release);
+    drop(nav);
+    let snapshot = diagnostics.timeline_snapshot();
+    let attempts = timeline_fields(&snapshot, "navigation.enqueue");
+    assert_eq!(attempts[3]["kind"], "SourceChanged");
+    assert_eq!(attempts[3]["result"], "closed");
+}
+
+#[tokio::test]
+async fn navigation_timeline_distinguishes_empty_list_timeout_and_stale_route() {
+    let (link, monitor, handle) = fixture();
+    let mut receiver = phone(&link, &monitor);
+    let mut nav = receiver.open_iap2().await.unwrap();
+    link.bind_diagnostics(monitor.diagnostics().clone());
+    monitor.diagnostics().set_debug(true);
+    let past = Instant::now() - Duration::from_secs(181);
+    let route = RouteGuidanceUpdate {
+        route_guidance_state: Some(RouteGuidanceState::RouteSetARouteIsSet),
+        route_guidance_maneuver_current_list: Some(vec![7].into()),
+        distance_remaining_to_next_maneuver: Some(55),
+        ..Default::default()
+    };
+    let empty = RouteGuidanceUpdate {
+        route_guidance_maneuver_current_list: Some(vec![].into()),
+        ..Default::default()
+    };
+    let detail = RouteGuidanceManeuverInformation {
+        route_guidance_display_component_id: crate::proxy_rpc::nav::DISPLAY_ID,
+        index: 7,
+        maneuver_type: Some(2u8.try_into().unwrap()),
+        ..Default::default()
+    };
+    {
+        let mut state = link.metadata_state();
+        state.adapter.route_update(&route, past).unwrap();
+        state.adapter.maneuver_update(&detail, past).unwrap();
+        state
+            .adapter
+            .route_update(&empty, past + Duration::from_secs(177))
+            .unwrap();
+    }
+    link.drive_metadata().unwrap();
+    assert!(link.metadata_state().route_active());
+    // Seed a separate stale route so the next phone delta, not the tick, expires it.
+    {
+        let mut state = link.metadata_state();
+        state.adapter.reset();
+        state.adapter.route_update(&route, past).unwrap();
+    }
+    nav.respond(route.into(), handle).await.unwrap();
+    let snapshot = monitor.diagnostics().timeline_snapshot();
+    let generated = timeline_fields(&snapshot, "navigation.generated");
+    assert_eq!(generated[0]["kind"], "TurnHidden");
+    assert_eq!(generated[0]["reason"], "empty_list_timeout");
+    assert_eq!(timeline_fields(&snapshot, "iap2.route")[0]["expiry"], "stale_route");
+    assert_eq!(generated[1]["kind"], "RouteEnded");
+    assert_eq!(generated[1]["route_id"], 2);
+    assert_eq!(generated[2]["kind"], "RouteStarted");
+    assert_eq!(generated[2]["route_id"], 3);
+}
+
+#[tokio::test]
+async fn navigation_timeline_covers_fifteen_seconds_through_honda_idle() {
+    let (link, _, handle) = fixture();
+    let mut peer = Peer::connect(&link).await;
+    let d = peer.monitor.diagnostics().clone();
+    d.set_debug(true);
+    let mut receiver = phone(&link, &peer.monitor);
+    let mut nav = receiver.open_iap2().await.unwrap();
+    guide(&mut nav, &handle, 300).await;
+    peer.send(id::HU_DATA_SUBSCRIBE_START, &turns()).await;
+    peer.expect(id::NEXT_TURN).await;
+    let start = tokio::time::Instant::now();
+    for i in 1..=15 {
+        tokio::time::sleep_until(start + Duration::from_secs(i)).await;
+        guide(&mut nav, &handle, 300 - i as u32 * 10).await;
+    }
+    nav.respond(
+        RouteGuidanceUpdate {
+            route_guidance_state: Some(RouteGuidanceState::ArrivedArrivedAtTheDestination),
+            ..Default::default()
+        }
+        .into(),
+        handle,
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let m = peer.next().await;
+            if m.service_type == id::MODULE_STATUS && m.body == proto::module_status(proto::NAVI_MODULE, proto::NAVI_IDLE) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    d.set_debug(false);
+    let trace = d.timeline_snapshot();
+    assert_eq!(trace["omitted_records"], 0);
+    let events = trace["events"].as_array().unwrap();
+    let when = |kind: &str| {
+        events
+            .iter()
+            .find(|e| e["event"] == "navigation.generated" && e["fields"]["kind"] == kind)
+            .unwrap()["at_us"]
+            .as_u64()
+            .unwrap()
+    };
+    assert!(when("RouteEnded") - when("RouteStarted") >= 15_000_000);
+    assert_eq!(timeline_fields(&trace, "MODULE_STATUS").last().unwrap()["modules"], json!([[2, 0]]));
 }

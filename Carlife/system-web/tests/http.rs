@@ -461,6 +461,12 @@ fn detailed_session_sends_off_to_existing_app_api_after_timeout() {
         assert!(Instant::now() < deadline, "expected true then false app detailed-mode calls");
         thread::sleep(Duration::from_millis(20));
     }
+    assert_eq!(
+        fixture
+            .post("/carlife/api/status", json!({"debug_mode":true,"capture_id":42}))
+            .0,
+        400
+    );
     // The retained legacy toggle is also bounded by a system-owned session.
     assert_eq!(
         fixture

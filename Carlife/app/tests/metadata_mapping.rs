@@ -525,18 +525,12 @@ fn honda_keeps_focus_through_silence_and_does_not_replay_a_pending_turn() {
     ));
 
     let tick = || Tick { video_queue_empty: true };
-    for seconds in [2, 4, 6, 8, 10, 12] {
-        let due = now + Duration::from_secs(seconds);
-        assert_eq!(behavior.next_deadline(), Some(due));
-        assert!(matches!(
-            behavior.on_event(due, tick()).as_slice(),
-            [SendNextTurn(NextTurn {
-                action: 2,
-                remaining_distance: 350,
-                ..
-            })]
-        ));
-    }
+    assert_eq!(behavior.next_deadline(), None);
+    assert!(
+        behavior
+            .on_event(now + Duration::from_secs(12), tick())
+            .is_empty()
+    );
     let at = now + Duration::from_secs(13);
     let [_, pending] = mapper.route_update(&route(8, 500), at).unwrap();
     assert!(behavior.on_event(at, Host(pending.unwrap())).is_empty());
@@ -558,7 +552,7 @@ fn honda_keeps_focus_through_silence_and_does_not_replay_a_pending_turn() {
     let expired = later + STALE_ROUTE;
     assert_eq!(
         behavior.on_event(expired, Host(mapper.expire(expired).unwrap())),
-        [SetNaviModule(Stopped)]
+        [SetNaviModule(Idle)]
     );
     assert!(behavior.on_event(expired, TbtSubscription(true)).is_empty());
 }

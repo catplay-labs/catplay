@@ -300,6 +300,9 @@ fn read_request(socket: &mut TcpStream) -> Result<Request, (u16, String)> {
     }
     if method == "POST" {
         let value: Value = serde_json::from_slice(&body).map_err(|e| (400, format!("invalid JSON: {e:?}")))?;
+        if path == "/carlife/api/status" && value.get("capture_id").is_some() {
+            return Err((400, "capture_id is assigned by the diagnostic session".into()));
+        }
         if !value.is_object() {
             return Err((400, "JSON body must be an object".into()));
         }

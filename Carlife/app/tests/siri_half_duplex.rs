@@ -3,6 +3,12 @@ use crate::{audio::audio_proxy::Player, diagnostics::Diagnostics, proxy_rpc::car
 use SpeechMode::{RecognizingSpeech as Listen, Speaking};
 use catplay_carplay::audio::{AudioPlayer, AudioPlayerEvent, AudioStreamBasicDescription, RingBuffer, RingProducer};
 use openlife_md::service as id;
+fn ch5_config() -> Config {
+    Config {
+        siri_reply_channel: SiriReplyChannel::Ch5,
+        ..Config::default()
+    }
+}
 struct Hu {
     link: CarManager,
     peer: Peer,
@@ -53,6 +59,13 @@ impl Hu {
         self.peer.expect(id::MIC_RECOG_START).await;
         assert!(self.link.recording());
     }
+    async fn expect_vr_release(&mut self) {
+        assert_eq!(
+            self.peer.expect(id::MODULE_STATUS).await.body,
+            openlife_md::proto::module_status(4, 0)
+        );
+        assert_eq!(self.peer.next().await.service_type, id::VR_STOP);
+    }
     async fn reply(&mut self) {
         self.mode(Speaking);
         self.link.push_speech(5, &[111; 320]);
@@ -66,12 +79,12 @@ impl Hu {
 }
 #[tokio::test]
 async fn honda_listen_reply_followup_and_cancel() {
-    let mut h = Hu::configured(Config::default()).await;
+    let mut h = Hu::configured(ch5_config()).await;
     h.listen(5).await;
     h.reply().await;
     h.mode(Listen);
     h.drive();
-    h.peer.expect(id::VR_STOP).await;
+    h.expect_vr_release().await;
     h.peer.expect(id::MIC_RECOG_START).await;
     h.mode(SpeechMode::None);
     h.drive();
@@ -79,17 +92,50 @@ async fn honda_listen_reply_followup_and_cancel() {
     assert!(h.link.owns_voice(0));
 }
 #[tokio::test]
-async fn reply_without_recorder_ends_implicit_capture_and_pads_short_tail() {
-    let mut h = Hu::configured(Config::default()).await;
+async fn empty_ch5_reply_closes_the_microphone_without_opening_a_player() {
+    let mut h = Hu::configured(ch5_config()).await;
+    h.listen(5).await;
+    h.mode(Speaking);
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+    h.link.stop_speech(5, true);
+    h.drive();
+    // Peer::expect would skip an unexpected VR_INIT or VR_STOP before idle.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let packet = h.peer.next().await;
+            match packet.service_type {
+                id::VR_INIT | id::VR_DATA | id::VR_STOP | id::MIC_RECORD_END => {
+                    panic!("unexpected empty reply packet {:#x}", packet.service_type)
+                }
+                id::MODULE_STATUS if packet.body == openlife_md::proto::module_status(4, 0) => break,
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("empty reply releases VR");
+}
+
+#[tokio::test]
+async fn reply_without_recorder_skips_mic_end_and_pads_short_tail() {
+    let mut h = Hu::configured(ch5_config()).await;
     h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
     h.mode(Listen);
     h.mode(Speaking);
+    h.drive();
+    // No recorder was opened. The Honda direct-reply sequence starts with PCM.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), h.peer.expect(id::MIC_RECORD_END))
+            .await
+            .is_err()
+    );
     h.link.push_speech(5, &[13; 19]);
     h.link.stop_speech(5, true);
     h.drive();
     h.drive();
-    h.peer.expect(id::MIC_RECORD_END).await;
-    h.peer.expect(id::VR_INIT).await;
+    assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 1));
+    assert_eq!(h.peer.next().await.service_type, id::VR_INIT);
     let data = h.peer.expect(id::VR_DATA).await;
     assert_eq!(data.body.len(), 640);
     assert!(data.body[38..].iter().all(|&v| v == 0));
@@ -156,6 +202,7 @@ async fn simultaneous_phone_replacement_releases_capture_before_new_listen() {
 async fn interrupted_ch4_call_keeps_first_samples_after_siri() {
     let mut h = Hu::configured(Config {
         telephony_mode: crate::config::TelephonyMode::DuplexCh4Ch5,
+        siri_reply_channel: SiriReplyChannel::Ch5,
         ..Default::default()
     })
     .await;
@@ -180,7 +227,7 @@ async fn interrupted_ch4_call_keeps_first_samples_after_siri() {
 mod duplex_ch3_ch5;
 #[tokio::test]
 async fn late_honda_identification_does_not_switch_an_open_siri_turn() {
-    let link = CarManager::new(Config::default());
+    let link = CarManager::new(ch5_config());
     let mut peer = Peer::new(&link).await;
     peer.send(id::HU_PROTOCOL_VERSION, &[8, 2, 16, 0]).await;
     peer.expect(id::MD_INFO).await;
@@ -201,7 +248,7 @@ async fn late_honda_identification_does_not_switch_an_open_siri_turn() {
 }
 #[tokio::test]
 async fn honda_siri_keeps_its_turn_when_the_same_channel_is_reported_again() {
-    let mut h = Hu::configured(Config::default()).await;
+    let mut h = Hu::configured(ch5_config()).await;
     h.listen(5).await;
     h.peer
         .send(id::HU_STATISTIC_INFO, b"\x22\x0820772104")
@@ -211,8 +258,7 @@ async fn honda_siri_keeps_its_turn_when_the_same_channel_is_reported_again() {
     h.reply().await;
     h.mode(SpeechMode::None);
     h.drive();
-    h.peer.expect(id::VR_STOP).await;
-    assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
+    h.expect_vr_release().await;
     h.listen(5).await;
     assert_eq!(h.link.arbiter().voice().assistant, Phase::Listen);
     h.reply().await;
@@ -222,7 +268,7 @@ async fn honda_siri_keeps_its_turn_when_the_same_channel_is_reported_again() {
 #[tokio::test]
 async fn speaking_continues_on_a_reopened_siri_stream_without_another_listen() {
     for reopen_before_idle in [false, true] {
-        let mut h = Hu::configured(Config::default()).await;
+        let mut h = Hu::configured(ch5_config()).await;
         let (mut first, mut prefix) = h.player(11, Role::Speech, 24000);
         h.mode(Listen);
         h.link.speech_microphone(11, Some(&mut [0; 160]));
@@ -240,8 +286,7 @@ async fn speaking_continues_on_a_reopened_siri_stream_without_another_listen() {
         }
         h.drive();
         if !reopen_before_idle {
-            h.peer.expect(id::VR_STOP).await;
-            h.peer.expect(id::MODULE_STATUS).await;
+            h.expect_vr_release().await;
         }
         let (mut answer, mut pcm) = h.player(12, Role::Speech, 24000);
         assert!(!h.link.speech_microphone(12, Some(&mut [0; 160])));
@@ -250,8 +295,7 @@ async fn speaking_continues_on_a_reopened_siri_stream_without_another_listen() {
         answer.on_event(AudioPlayerEvent::Start);
         if reopen_before_idle {
             h.drive();
-            h.peer.expect(id::VR_STOP).await;
-            h.peer.expect(id::MODULE_STATUS).await;
+            h.expect_vr_release().await;
         }
         h.drive();
         h.peer.expect(id::VR_INIT).await;
@@ -329,7 +373,9 @@ async fn ch4_reply_reopens_after_empty_first_segment_but_not_after_cancellation(
 }
 #[tokio::test]
 async fn active_navigation_ends_before_siri_opens_the_microphone() {
-    let mut h = Hu::configured(Config::default()).await;
+    let mut h = Hu::configured(ch5_config()).await;
+    let d = h.peer.monitor.diagnostics().clone();
+    d.set_debug(true);
     let (mut nav, mut samples) = h.player(8, Role::Nav, 16000);
     samples.write(&[13; 320]);
     nav.on_event(AudioPlayerEvent::Start);
@@ -338,12 +384,70 @@ async fn active_navigation_ends_before_siri_opens_the_microphone() {
     h.mode(Listen);
     h.link.speech_microphone(5, Some(&mut [0; 160]));
     h.drive();
-    assert!(!h.link.recording());
+    // Start is queued in the same drive, before MD reports that the prompt ended.
+    assert!(h.link.recording());
+    assert!(!h.link.microphone_active());
     h.peer.expect(id::NAVI_TTS_END).await;
-    h.drive();
     h.peer.expect(id::MIC_RECOG_START).await;
+    let trace = d.timeline_snapshot();
+    let events = trace["events"].as_array().unwrap();
+    for name in [
+        "navi.format",
+        "navi.ended",
+        "assistant.command",
+        "assistant.changed",
+        "NAVI_TTS_END",
+    ] {
+        assert!(events.iter().any(|e| e["event"] == name), "{name}: {trace}");
+    }
+    for name in ["audio.first", "audio.last"] {
+        for path in ["Navi", "Tts"] {
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["event"] == name && e["fields"]["path"] == path),
+                "{name} {path}: {trace}"
+            );
+        }
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "prompt.interrupted" && e["fields"]["reason"] == "assistant")
+    );
     drop(nav);
     assert!(h.link.owns_voice(SIRI));
+    h.reply().await;
+    h.mode(SpeechMode::None);
+    h.drive();
+    h.expect_vr_release().await;
+    h.listen(6).await;
+}
+#[tokio::test]
+async fn siri_preempts_a_navigation_tail_without_waiting_for_prompt_release() {
+    for siri_reply_channel in [SiriReplyChannel::Ch5, SiriReplyChannel::Ch4, SiriReplyChannel::Ch5Duplex] {
+        let mut h = Hu::configured(Config {
+            siri_reply_channel,
+            ..Default::default()
+        })
+        .await;
+        let (mut nav, mut samples) = h.player(8, Role::Nav, 16000);
+        samples.write(&[13; 320]);
+        nav.on_event(AudioPlayerEvent::Start);
+        h.peer.expect(id::NAVI_TTS_DATA).await;
+        nav.on_event(AudioPlayerEvent::Stop);
+        h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+        h.mode(Listen);
+        h.link.speech_microphone(5, Some(&mut [0; 160]));
+        h.drive();
+        assert!(h.link.recording(), "{siri_reply_channel:?}");
+        tokio::time::timeout(Duration::from_millis(600), async {
+            h.peer.expect(id::NAVI_TTS_END).await;
+            h.peer.expect(id::MIC_RECOG_START).await;
+        })
+        .await
+        .expect("Siri must preempt the 1500 ms navigation tail");
+    }
 }
 #[tokio::test]
 async fn full_host_channel_schedules_mic_control_retry() {
@@ -367,7 +471,7 @@ async fn full_host_channel_schedules_mic_control_retry() {
 
 #[tokio::test]
 async fn reconnect_keeps_live_siri_stream_but_drops_the_previous_reply() {
-    let mut hu = Hu::configured(Config::default()).await;
+    let mut hu = Hu::configured(ch5_config()).await;
     hu.listen(5).await;
     hu.reply().await;
     hu.link.push_speech(5, &[99; 320]);
@@ -384,7 +488,7 @@ async fn reconnect_keeps_live_siri_stream_but_drops_the_previous_reply() {
 
 #[tokio::test]
 async fn reconnect_resumes_active_listen_without_another_phone_mode_event() {
-    let mut hu = Hu::configured(Config::default()).await;
+    let mut hu = Hu::configured(ch5_config()).await;
     hu.listen(5).await;
     let handle = hu.link.session().unwrap();
     drop(hu.peer);
@@ -446,7 +550,7 @@ async fn diagnostic_capture_yields_to_single_siri_listen_edge() {
 
 #[tokio::test]
 async fn half_duplex_reopen_drains_previous_padded_tail_before_new_reply() {
-    let mut h = Hu::configured(Config::default()).await;
+    let mut h = Hu::configured(ch5_config()).await;
     h.listen(5).await;
     h.reply().await;
     for _ in 0..8 {
@@ -472,4 +576,49 @@ async fn half_duplex_reopen_drains_previous_padded_tail_before_new_reply() {
     assert_eq!(second.timestamp_ms, Some(0));
     assert_eq!(second.body, 42i16.to_le_bytes().repeat(320));
     h.peer.expect(id::VR_STOP).await;
+}
+
+#[tokio::test]
+async fn auto_siri_uses_ch4_after_real_capture_on_generic_and_honda() {
+    for honda in [false, true] {
+        let mut h = if honda {
+            Hu::configured(Config::default()).await
+        } else {
+            let link = CarManager::new(Config::default());
+            let mut peer = Peer::new(&link).await;
+            peer.send(id::HU_PROTOCOL_VERSION, &[8, 2, 16, 0]).await;
+            peer.expect(id::MD_INFO).await;
+            peer.send(id::HU_VIDEO_ENCODER_INIT, &[8, 128, 10, 16, 208, 5, 24, 30])
+                .await;
+            peer.expect(id::VIDEO_ENCODER_INIT_DONE).await;
+            link.record_phone(1);
+            Hu { link, peer }
+        };
+        h.link.open_speech(1, 5, PcmFormat::MICROPHONE);
+        h.mode(Listen);
+        h.drive();
+        assert!(!h.link.recording());
+        h.link.speech_microphone(5, Some(&mut [0; 160]));
+        h.drive();
+        h.peer.expect(id::MIC_RECOG_START).await;
+        assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 1));
+        h.mode(Speaking);
+        h.drive();
+        h.peer.expect(id::MIC_RECORD_END).await;
+        assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
+        assert_eq!(h.link.arbiter().voice().assistant, Phase::Reply);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), h.peer.next())
+                .await
+                .is_err()
+        );
+        h.link.push_speech(5, &[72; 320]);
+        h.drive();
+        assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(2, 1));
+        h.peer.expect(id::NAVI_TTS_INIT).await;
+        assert_eq!(h.peer.expect(id::NAVI_TTS_DATA).await.body, 72i16.to_le_bytes().repeat(320));
+        h.link.stop_speech(5, true);
+        h.drive();
+        siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
+    }
 }

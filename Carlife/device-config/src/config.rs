@@ -34,6 +34,7 @@ pub enum TelephonyMode {
 #[serde(rename_all = "snake_case")]
 pub enum SiriReplyChannel {
     #[default]
+    Auto,
     Ch5,
     Ch5Duplex,
     Ch4,

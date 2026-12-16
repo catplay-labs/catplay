@@ -9,7 +9,9 @@ oem_bt_mac = ""
 # "downlink_only" uses CH4. "duplex_ch3_ch5" interrupts music for calls on CH3,
 # "duplex_ch4_ch5" uses CH4. "duplex_ch5" plays on CH5 VR. All duplex modes capture CH5. "muted" disables call audio.
 telephony_mode = "auto"
-siri_reply_channel = "ch5" # "ch5" (VR) and "ch4" (TTS) reply after listening on CH5. "ch5_duplex" allows simultaneous capture and playback.
+# "auto" follows the head unit profile. Generic and Honda currently use CH4 TTS half-duplex.
+# "ch5" (VR) and "ch4" (TTS) reply after listening on CH5. "ch5_duplex" allows simultaneous capture and playback.
+siri_reply_channel = "auto"
 mic_after_tips_ms = 0
 ch4_sample_rate = 16000
 carlife_transport = "usb" # "tcp_listen" for PC tool / ADB-forward tests

@@ -240,8 +240,19 @@ async fn consecutive_prompts(first: Role) {
     for sample in [44i16, 45] {
         let packet = rig.hu.expect(id::NAVI_TTS_DATA).await;
         assert_eq!(&packet.body[..320], sample.to_le_bytes().repeat(160));
-        rig.hu.expect(id::NAVI_TTS_END).await;
     }
+    // Consecutive prompts can share a player. The final stop follows both packets.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let packet = rig.hu.next().await;
+            if packet.service_type >> 16 == 4 {
+                assert_eq!(packet.service_type, id::NAVI_TTS_END);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

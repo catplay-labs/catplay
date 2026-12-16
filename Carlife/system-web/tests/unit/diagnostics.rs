@@ -659,3 +659,99 @@ fn restarted_detailed_session_reenables_after_an_in_flight_legacy_off() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn bundle_includes_the_advertised_timeline_and_reports_omissions() {
+    use std::os::unix::net::UnixListener;
+    let (state, root) = state();
+    state.session.lock().unwrap().capture_id = Some(42);
+    let listener = UnixListener::bind(&state.config.app_socket).unwrap();
+    let server = std::thread::spawn(move || {
+        for (path, body) in [
+            (
+                "diagnostics",
+                json!({"schema_version":1,"status":{"debug_mode":true},"timeline_available":true}),
+            ),
+            ("status", json!({})),
+            ("diagnostics", json!({"schema_version":1,"status":{},"timeline_available":true})),
+            (
+                "timeline",
+                json!({"schema_version":1,"capture_id":42,"stop_us":18000,"omitted_records":3,"events":[{"seq":4,"at_us":17000,"event":"MODULE_STATUS","fields":{"modules":[[2,1]]}}]}),
+            ),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut b = [0];
+                socket.read_exact(&mut b).unwrap();
+                request.push(b[0]);
+            }
+            if path == "status" {
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with("POST /carlife/api/status "));
+                let len = request
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                let mut data = vec![0; len];
+                socket.read_exact(&mut data).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&data).unwrap(),
+                    json!({"debug_mode":false,"capture_id":42})
+                );
+            } else {
+                assert!(request.starts_with(format!("GET /carlife/api/{path} HTTP/1.1").as_bytes()));
+            }
+            let body = body.to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let mut bytes = Vec::new();
+    write_archive(&mut bytes, &state).unwrap();
+    server.join().unwrap();
+    let files = entries(bytes);
+    let read = |name: &str| serde_json::from_slice::<Value>(&files.iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+    let timeline = read("carlife-timeline.json");
+    assert_eq!(timeline["events"][0]["fields"]["modules"], json!([[2, 1]]));
+    assert!(
+        read("manifest.json")["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "carlife-timeline.json" && s["truncated"] == true)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ordinary_bundle_excludes_the_previous_detailed_timeline() {
+    use std::os::unix::net::UnixListener;
+    let (state, root) = state();
+    action(&state, "/system/api/diagnostics/start", &json!({"detailed":false})).unwrap();
+    let listener = UnixListener::bind(&state.config.app_socket).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        receive_export_request(&mut socket);
+        let body = json!({"schema_version":1,"status":{},"timeline_available":true}).to_string();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    let mut bytes = Vec::new();
+    write_archive(&mut bytes, &state).unwrap();
+    server.join().unwrap();
+    let files = entries(bytes);
+    assert!(files.iter().any(|(n, _)| n == "carlife-diagnostics.json"));
+    assert!(!files.iter().any(|(n, _)| n == "carlife-timeline.json"));
+    fs::remove_dir_all(root).unwrap();
+}

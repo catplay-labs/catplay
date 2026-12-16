@@ -136,10 +136,7 @@ impl Voice {
     }
 
     pub(super) fn drive_duplex(&mut self, link: &CarManager) -> AppResult<()> {
-        self.end_prompt(link);
-        if self.prompt_active {
-            return Ok(());
-        }
+        self.end_prompt(link, "assistant_duplex");
         let mic = self.listening();
         if !self.duplex.active {
             self.start_assistant(link, mic)?;

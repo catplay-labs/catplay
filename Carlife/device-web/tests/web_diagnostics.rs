@@ -340,3 +340,58 @@ fn control_payloads_keep_original_bytes_in_status_and_export() {
     diagnostics.set_debug(false);
     assert!(diagnostics.export()["protocol"].is_null());
 }
+
+#[test]
+fn timeline_bounds_sessions_and_preserves_fifteen_seconds_of_audio() {
+    let d = Diagnostics::new();
+    d.timeline("app", "off", || panic!("must be lazy"));
+    d.timeline_session(true);
+    d.set_debug(true);
+    d.timeline("app", "start_route", || json!({}));
+    for i in 0..750 {
+        if i % 50 == 0 {
+            d.timeline("phone->app", "iap2.route", || json!({"remaining_m":900-i}));
+        }
+        for path in [AudioPath::Navi, AudioPath::Tts, AudioPath::Mic] {
+            d.audio_packet(path, i * 20, 640, "written");
+        }
+    }
+    d.audio_boundary(AudioPath::Navi, "completed");
+    d.timeline("app", "end_route", || json!({}));
+    d.timeline_session(false);
+    d.timeline_session(true);
+    d.set_debug(false);
+    let t = d.timeline_snapshot();
+    let e = t["events"].as_array().unwrap();
+    assert_eq!(t["omitted_records"], 0);
+    assert_eq!(e[0]["fields"]["connected"], true);
+    assert_eq!(e[1]["event"], "start_route");
+    assert!(e.iter().any(|v| v["event"] == "end_route"));
+    assert_eq!(e.last().unwrap()["session"], 2);
+    assert_eq!(e.last().unwrap()["event"], "capture.stop");
+    assert!(
+        e.windows(2)
+            .all(|p| p[0]["seq"].as_u64().unwrap() + 1 == p[1]["seq"] && p[0]["at_us"].as_u64() <= p[1]["at_us"].as_u64())
+    );
+    let tails: Vec<_> = e.iter().filter(|v| v["event"] == "audio.last").collect();
+    assert_eq!(tails.len(), 3);
+    assert!(
+        tails
+            .iter()
+            .all(|v| v["fields"]["packets"] == 750 && v["fields"]["pts_ms"] == 14980)
+    );
+    d.set_debug(true);
+    for i in 0..2000 {
+        d.timeline("app", "burst", || json!({"number":i}));
+    }
+    d.timeline("app", "oversize", || json!({"text":"x".repeat(1025)}));
+    d.set_debug(false);
+    let t = d.timeline_snapshot();
+    assert_eq!(t["oversized"], 1);
+    assert!(t["overwritten"].as_u64().unwrap() > 0);
+    assert_eq!(
+        t["last_seq"],
+        t["events"].as_array().unwrap().len() as u64 + t["omitted_records"].as_u64().unwrap()
+    );
+    assert!(serde_json::to_vec(&t).unwrap().len() <= EXPORT_BUDGET);
+}

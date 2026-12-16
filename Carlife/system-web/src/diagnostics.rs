@@ -23,6 +23,7 @@ const TAGS: &[&str] = &["dbus", "bluetooth", "wifi", "ssh", "web", "adb", "usb-c
 
 #[derive(Default)]
 pub(crate) struct Session {
+    capture_id: Option<u64>,
     active: bool,
     id: Option<String>,
     detailed: bool,
@@ -32,6 +33,12 @@ pub(crate) struct Session {
     app_available: Option<bool>,
     last_error: Option<String>,
     events: Vec<Value>,
+}
+fn capture_id() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is after Unix epoch")
+        .as_nanos() as u64
 }
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -123,6 +130,7 @@ pub(crate) fn action(state: &Arc<State>, path: &str, body: &Value) -> Result<Val
                 Duration::from_secs(1800)
             };
             *session = Session {
+                capture_id: detailed.then(capture_id),
                 active: true,
                 id: Some(format!("{now}-{}", std::process::id())),
                 detailed,
@@ -181,6 +189,9 @@ pub(crate) fn track_app_debug(state: &Arc<State>, enabled: bool) -> io::Result<(
             session.id = Some(format!("{now}-{}", std::process::id()));
             session.started_ms = Some(now);
             session.events.clear();
+        }
+        if !session.detailed {
+            session.capture_id = Some(capture_id());
         }
         session.active = true;
         session.detailed = true;
@@ -371,6 +382,31 @@ fn app_diagnostics(config: &Config, budget: usize) -> io::Result<(Vec<u8>, bool)
     });
     Ok((response.body, truncated))
 }
+fn app_timeline(config: &Config, budget: usize, capture_id: Option<u64>, stopped: bool) -> io::Result<(Vec<u8>, bool)> {
+    let response = proxy::exchange(
+        config,
+        &Request {
+            method: "GET".into(),
+            path: "/carlife/api/timeline".into(),
+            body: Vec::new(),
+        },
+    )?;
+    if response.status != 200 || response.body.len() > budget {
+        return Err(io::Error::other(format!(
+            "CarLife timeline HTTP {}, {} bytes (limit {budget})",
+            response.status,
+            response.body.len()
+        )));
+    }
+    let value: Value = serde_json::from_slice(&response.body).map_err(io::Error::other)?;
+    if value["schema_version"] != 1 || !value["events"].is_array() {
+        return Err(io::Error::other("invalid CarLife timeline schema"));
+    }
+    if value["capture_id"].as_u64() != capture_id || (stopped && value["stop_us"].is_null()) {
+        return Err(io::Error::other("timeline does not match the requested capture or stop is pending"));
+    }
+    Ok((response.body, value["omitted_records"].as_u64().is_some_and(|n| n > 0)))
+}
 fn monotonic_ms() -> io::Result<u64> {
     let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } < 0 {
@@ -548,6 +584,16 @@ pub(crate) fn send_bundle(socket: &mut TcpStream, state: &State) -> io::Result<(
     socket.shutdown(Shutdown::Write)
 }
 fn write_archive(writer: impl Write, state: &State) -> io::Result<()> {
+    let (session_bytes, capture_id, stopped) = {
+        let mut session = state.session.lock().expect("session mutex");
+        expire(&mut session);
+        (
+            serde_json::to_vec(&json!({"session":session_json(&session),"capture_id":session.capture_id,"events":session.events}))
+                .map_err(io::Error::other)?,
+            session.capture_id,
+            !session.active,
+        )
+    };
     let gzip = GzEncoder::new(writer, Compression::fast());
     let mut archive = tar::Builder::new(gzip);
     let mut inventory = Vec::new();
@@ -555,7 +601,8 @@ fn write_archive(writer: impl Write, state: &State) -> io::Result<()> {
     let mut safe_remaining = BUNDLE_INPUT_BUDGET;
     // Only a user-requested bundle reads the live RAM context. Keep it first so
     // older rotated logs cannot consume its share of the aggregate input budget.
-    for source in sources(&state.config) {
+    let mut pending = std::collections::VecDeque::from(sources(&state.config));
+    while let Some(source) = pending.pop_front() {
         if remaining == 0 {
             inventory.push(
                 json!({"name":source.name,"available":false,"error":"total archive input budget exhausted","truncated":true,"bytes":0}),
@@ -563,7 +610,23 @@ fn write_archive(writer: impl Write, state: &State) -> io::Result<()> {
             continue;
         }
         let loaded = if source.name == "carlife-diagnostics.json" {
-            app_diagnostics(&state.config, remaining.min(SOURCE_BUDGET))
+            let budget = remaining.min(SOURCE_BUDGET);
+            app_diagnostics(&state.config, budget).and_then(|snapshot| {
+                // Stop may still be pending on the lease worker. Refresh before exporting raw logs.
+                if stopped
+                    && capture_id.is_some()
+                    && serde_json::from_slice::<Value>(&snapshot.0).map_err(io::Error::other)?["status"]["debug_mode"] == true
+                {
+                    let (enabled, response) = apply_app_debug(state);
+                    if response?.status != 200 || enabled {
+                        return Err(io::Error::other("diagnostic capture changed during export"));
+                    }
+                    return app_diagnostics(&state.config, budget);
+                }
+                Ok(snapshot)
+            })
+        } else if source.name == "carlife-timeline.json" {
+            app_timeline(&state.config, remaining.min(SOURCE_BUDGET), capture_id, stopped)
         } else if source.name == "carlife-status.json" {
             business_snapshot(state)
                 .and_then(|value| serde_json::to_vec(&value).map_err(io::Error::other))
@@ -584,6 +647,12 @@ fn write_archive(writer: impl Write, state: &State) -> io::Result<()> {
                     match serde_json::from_slice::<Value>(&bytes) {
                         Ok(mut value) => {
                             if source.name == "carlife-diagnostics.json" {
+                                if capture_id.is_some() && value["timeline_available"] == true {
+                                    pending.push_front(Source {
+                                        name: "carlife-timeline.json".into(),
+                                        path: None,
+                                    });
+                                }
                                 // Control frames are already bounded by the app's protocol ring.
                                 redact_json(&mut value["status"]);
                                 if let Some(Value::String(text)) = value.pointer_mut("/log/text") {
@@ -618,10 +687,6 @@ fn write_archive(writer: impl Write, state: &State) -> io::Result<()> {
             }
         }
     }
-    let session_bytes = {
-        let session = state.session.lock().expect("session mutex");
-        serde_json::to_vec(&json!({"session":session_json(&session),"events":session.events})).map_err(io::Error::other)?
-    };
     append(&mut archive, "session.json", &session_bytes)?;
     let manifest = json!({"schema_version":1,"created_ms":now_ms(),"input_budget_bytes":BUNDLE_INPUT_BUDGET,"source_budget_bytes":SOURCE_BUDGET,"input_bytes":BUNDLE_INPUT_BUDGET-remaining,"output_budget_bytes":ARCHIVE_OUTPUT_BUDGET,"redaction":"CarLife control packets and OpenLife logs are unredacted. System credentials and pairing files are excluded.","sources":inventory});
     append(
@@ -640,15 +705,15 @@ pub(crate) fn apply_app_debug(state: &State) -> (bool, io::Result<crate::http::R
     apply_app_debug_owned(state)
 }
 fn apply_app_debug_owned(state: &State) -> (bool, io::Result<crate::http::Response>) {
-    let desired = {
+    let (desired, capture_id) = {
         let mut session = state.session.lock().expect("session mutex");
         expire(&mut session);
-        session.active && session.detailed
+        (session.active && session.detailed, session.capture_id)
     };
     let request = Request {
         method: "POST".into(),
         path: "/carlife/api/status".into(),
-        body: serde_json::to_vec(&json!({"debug_mode":desired})).expect("debug mode JSON"),
+        body: serde_json::to_vec(&json!({"debug_mode":desired,"capture_id":capture_id})).expect("debug mode JSON"),
     };
     let result = proxy::exchange(&state.config, &request);
     let mut session = state.session.lock().expect("session mutex");

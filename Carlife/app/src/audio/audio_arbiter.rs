@@ -205,9 +205,8 @@ struct Voice {
     // MainAudio can reopen in the middle of one answer. Carry only the turn.
     resume_reply: bool,
     ch4_tail_deadline: Option<Instant>,
-    // The last PCM and ReplyEnded may both still be in the session FIFO.
-    ch4_pending_ends: usize,
-    ch4_exit_until: Option<Instant>,
+    // Finish is queued. Allow continuation even before MD writes the first TTS frame.
+    ch4_finished: bool,
     stream: Option<Stream>,
     phase: Phase,
     listen_epoch: u64,
@@ -322,8 +321,10 @@ impl AudioArbiter {
             if player.readable() == 0 {
                 return Ok(());
             }
-            state.end_prompt(link);
+            state.end_prompt(link, "replacement");
+            link.timeline("phone->app", "prompt.start", || json!({"role":format!("{:?}",stream.role)}));
             let writer = link.pcm_writer(PcmRole::Voice, stream.format)?;
+            state.ch4_finished = false;
             state.prompt_writer = Some((stream.role, writer));
             state.owner = token;
         }
@@ -371,6 +372,11 @@ impl AudioArbiter {
             }
             if state.owner == stream.token() {
                 state.owner = 0;
+                link.timeline(
+                    "phone->app",
+                    "prompt.stop",
+                    || json!({"role":format!("{:?}",stream.role),"reason":if completed{"completed"}else{"cancelled"}}),
+                );
                 let (_, writer) = state.prompt_writer.take().expect("active CH4 writer");
                 link.finish_pcm(writer, stream.role)?;
             }
@@ -394,12 +400,13 @@ impl CarManager {
             media.retire(self);
             state.calls.retire(self);
             state.requests = 0;
+            state.closing_mic |= state.ch4_finished;
             state.duplex.discard(self);
             if !state.diagnostic {
                 state.retire_microphone(arbiter);
             }
             if state.owner != SIRI && state.owner != DIAGNOSTIC_VOICE {
-                state.end_prompt(self);
+                state.end_prompt(self, "phone_changed");
             }
         }
         *media = Media {
@@ -413,6 +420,12 @@ impl CarManager {
         state.phone = phone;
         state.mode = SpeechState::default();
         arbiter.wake();
+    }
+    fn prompt_interrupted(&self, reason: &'static str) {
+        if let Some(d) = self.trace_diagnostics() {
+            d.audio_boundary(crate::diagnostics::AudioPath::Navi, reason);
+            d.timeline("app", "prompt.interrupted", || json!({"reason":reason}));
+        }
     }
     pub(crate) fn reset_speech(&self) {
         let arbiter = self.arbiter();
@@ -459,18 +472,12 @@ impl CarManager {
         state.prompt_active = prompt_active;
         self.arbiter().wake();
     }
-    pub(crate) fn ch4_reply_ended(&self) {
-        let mut state = self.arbiter().voice();
-        state.ch4_pending_ends -= 1;
-        self.arbiter().wake();
-    }
     // A TTS reply may release the VR module mid-turn. Only MD's final
     // assistant callback completes a requested assistant shutdown.
     pub(crate) fn assistant_released(&self) {
         let mut state = self.arbiter().voice();
-        state.ch4_pending_ends = 0;
-        state.ch4_exit_until = None;
         state.assistant_releases += 1;
+        state.ch4_finished = false;
         state.ending_assistant = false;
         self.arbiter().wake();
     }
@@ -576,7 +583,7 @@ impl CarManager {
             return false;
         }
         if state.owner != token {
-            state.end_prompt(self);
+            state.end_prompt(self, "test");
             state.owner = token;
         }
         true
@@ -604,6 +611,11 @@ impl CarManager {
         if state.phone != Some(phone) {
             return;
         }
+        self.timeline(
+            "phone->app",
+            "speech.open",
+            || json!({"rate":format.sample_rate,"resume":state.resume_reply}),
+        );
         let resume_reply = state.resume_reply;
         if resume_reply
             && state
@@ -621,7 +633,7 @@ impl CarManager {
             if state.assistant == Phase::Reply {
                 state.closing_mic = true;
             }
-            if !state.duplex.stopped() && state.ch4_exit_until.is_none() {
+            if !state.duplex.stopped() {
                 state.cancel(self);
             }
         }
@@ -635,7 +647,7 @@ impl CarManager {
             pcm: VecDeque::new(),
         });
         if resume_reply
-            || (self.config().siri_reply_channel == SiriReplyChannel::Ch5Duplex
+            || ((self.config().siri_reply_channel == SiriReplyChannel::Ch5Duplex || state.can_resume_ch4())
                 && state.mode.entity == EntityEnum::Controller
                 && state.mode.mode == SpeechMode::Speaking)
         {
@@ -651,6 +663,11 @@ impl CarManager {
         if state.phone != Some(phone) || state.mode == mode {
             return;
         }
+        self.timeline(
+            "phone->app",
+            "speech.mode",
+            || json!({"mode":format!("{:?}",mode.mode),"entity":format!("{:?}",mode.entity)}),
+        );
         state.mode = mode;
         state.resume_reply = false;
         if self.config().siri_reply_channel == SiriReplyChannel::Ch5Duplex {
@@ -674,30 +691,24 @@ impl CarManager {
             return;
         }
         if state.stream.is_none() {
-            state.resume_reply =
-                state.ch4_exit_until.is_some() && mode.entity == EntityEnum::Controller && mode.mode == SpeechMode::Speaking;
             return;
         }
         match (mode.entity, mode.mode) {
             (EntityEnum::Controller, SpeechMode::RecognizingSpeech) => {
-                // The recorder can arrive after the mode edge. Keep the open
-                // turn until there is an actual microphone request.
-                if state.ch4_exit_until.is_none() || state.phase == Phase::Reply {
-                    state.cancel(self);
-                }
+                state.cancel(self);
                 if state.stream.as_ref().is_some_and(|s| !s.stopped) {
                     state.enter_listen();
                 }
             }
             // Speaking before recognition is the opening prompt. Give the
             // microphone priority and retain only the listening window.
-            (EntityEnum::Controller, SpeechMode::Speaking) if state.phase == Phase::Listen || state.ch4_exit_until.is_some() => {
+            (EntityEnum::Controller, SpeechMode::Speaking) if state.phase == Phase::Listen || state.can_resume_ch4() => {
                 state.phase = Phase::Reply;
             }
             // On CH4 the mode update can precede the last MainAudio packets.
             // Keep this player only. Stop still owns the normal PCM finish.
             (_, SpeechMode::None)
-                if self.config().siri_reply_channel == SiriReplyChannel::Ch4
+                if matches!(self.config().siri_reply_channel, SiriReplyChannel::Auto | SiriReplyChannel::Ch4)
                     && state.phase == Phase::Reply
                     && state.stream.as_ref().is_some_and(|s| !s.stopped) =>
             {
@@ -707,7 +718,6 @@ impl CarManager {
             }
             // A completed player has already handed its final samples to
             // the session. Preserve that bounded tail across a trailing None.
-            (_, SpeechMode::None) if state.ch4_exit_until.is_some() && state.phase == Phase::Waiting => {}
             (_, SpeechMode::None) if state.phase == Phase::Reply && state.stream.as_ref().is_some_and(|s| s.stopped) => {}
             _ => state.cancel(self),
         }
@@ -724,6 +734,7 @@ impl CarManager {
                 self.arbiter().wake();
                 return;
             }
+            self.timeline("phone->app", "speech.stop", || json!({"completed":completed}));
             stream.stopped = true;
             state.ch4_tail_deadline = None;
             if !completed || state.phase != Phase::Reply {
@@ -805,7 +816,7 @@ impl CarManager {
         self.shutdown_call(&handle).await?;
         let (assistant, before, command) = {
             let state = self.arbiter().voice();
-            if state.ending_assistant || state.assistant != Phase::Waiting || state.duplex.active {
+            if state.ending_assistant || state.ch4_finished || state.assistant != Phase::Waiting || state.duplex.active {
                 (
                     true,
                     state.assistant_releases,
@@ -921,6 +932,9 @@ impl Drop for RecorderRequest<'_> {
 }
 
 impl Voice {
+    fn can_resume_ch4(&self) -> bool {
+        self.ch4_finished && !self.closing_mic
+    }
     fn enter_listen(&mut self) {
         self.listen_epoch += 1;
         self.phase = Phase::Listen;
@@ -963,9 +977,11 @@ impl Voice {
             || self.calls.blocks()
             || self.duplex.busy()
     }
-    fn end_prompt(&mut self, link: &CarManager) {
+    fn end_prompt(&mut self, link: &CarManager, reason: &'static str) {
         if self.owner != 0 && self.owner != SIRI {
+            link.prompt_interrupted(reason);
             link.sink().navi(Navi::Ended);
+            link.timeline("app->MD", "navi.ended", || json!({"reason":reason,"stage":"submitted"}));
             if let Some((role, writer)) = self.prompt_writer.take() {
                 link.audio(role)
                     .dropped
@@ -985,7 +1001,6 @@ impl Voice {
     }
     fn cancel(&mut self, link: &CarManager) {
         self.ch4_tail_deadline = None;
-        self.ch4_exit_until = None;
         self.resume_reply = false;
         if self.duplex.playing() {
             self.duplex.discard(link);
@@ -1069,16 +1084,8 @@ impl Voice {
 
     fn start_assistant(&mut self, link: &CarManager, microphone: bool) -> AppResult<()> {
         link.send_command(HostCommand::Assistant(AssistantCommand::Start { microphone }))?;
+        self.ch4_finished = false;
         self.recording = microphone;
-        Ok(())
-    }
-
-    fn reply_ended(&mut self, link: &CarManager) -> AppResult<()> {
-        link.send_command(HostCommand::Assistant(AssistantCommand::ReplyEnded))?;
-        if link.config().siri_reply_channel == SiriReplyChannel::Ch4 {
-            self.ch4_pending_ends += 1;
-        }
-        self.assistant = Phase::Listen;
         Ok(())
     }
 
@@ -1108,7 +1115,7 @@ impl Voice {
             link.send_command(HostCommand::Assistant(AssistantCommand::Microphone(true)))?;
             self.recording = true;
         } else if next == Phase::Reply && self.assistant != Phase::Reply {
-            let reply = if link.config().siri_reply_channel == SiriReplyChannel::Ch4 {
+            let reply = if matches!(link.config().siri_reply_channel, SiriReplyChannel::Auto | SiriReplyChannel::Ch4) {
                 AssistantCommand::ReplyAt {
                     rate: link.config().ch4_sample_rate,
                 }
@@ -1126,6 +1133,7 @@ impl Voice {
     fn record(&mut self, link: &CarManager, active: bool) -> AppResult<()> {
         if active != self.external_recording {
             link.send_command(HostCommand::Microphone(active))?;
+            self.ch4_finished = false;
             self.external_recording = active;
             self.recording = active;
             if !active {
@@ -1147,6 +1155,11 @@ impl Voice {
             }
         }
         if self.closing_mic {
+            if self.ch4_finished {
+                // A phone change cancels even a tail that MD may have already released.
+                link.send_command(HostCommand::Assistant(AssistantCommand::End))?;
+                self.ch4_finished = false;
+            }
             self.end_assistant(link)?;
             self.record(link, false)?;
             self.closing_mic = false;
@@ -1162,7 +1175,7 @@ impl Voice {
             return Ok(());
         }
         let external = self.external_mic();
-        if (self.phase != Phase::Waiting || self.duplex.playing() || self.ch4_exit_until.is_some()) && external {
+        if (self.phase != Phase::Waiting || self.duplex.playing()) && external {
             self.cancel(link);
         }
         if !negotiated {
@@ -1181,24 +1194,10 @@ impl Voice {
             return self.drive_duplex(link);
         }
         if self.phase != Phase::Waiting && self.owner != SIRI && link.config().siri_reply_channel != SiriReplyChannel::Ch5Duplex {
-            self.end_prompt(link);
+            self.end_prompt(link, "assistant");
             self.owner = SIRI;
         }
         if self.owner == SIRI {
-            // Opening a player alone does not tell us whether Siri will resume.
-            if self.phase == Phase::Reply || self.listening() {
-                self.ch4_exit_until = None;
-            }
-            if let Some(until) = self.ch4_exit_until {
-                if Instant::now() < until {
-                    self.retry = Some(until);
-                    return Ok(());
-                }
-                if self.ch4_pending_ends != 0 || self.prompt_active {
-                    return Ok(());
-                }
-                self.ch4_exit_until = None;
-            }
             let target = if !negotiated {
                 Phase::Waiting
             } else if self.listening() {
@@ -1208,9 +1207,7 @@ impl Voice {
             } else {
                 Phase::Waiting
             };
-            if target != Phase::Waiting && self.assistant == Phase::Waiting && self.prompt_active {
-                return Ok(());
-            }
+            // MD serializes TTS_END before opening the mic, even during the navigation tail.
             self.assistant(link, target)?;
             if self.phase == Phase::Waiting {
                 self.owner = 0;
@@ -1220,7 +1217,7 @@ impl Voice {
             }
             if negotiated && self.owner == SIRI && self.phase == Phase::Reply {
                 self.drain_reply(link)?;
-                if self.phase == Phase::Waiting && self.ch4_exit_until.is_none() {
+                if self.phase == Phase::Waiting && self.owner == SIRI {
                     self.end_assistant(link)?;
                     self.owner = 0;
                 }
@@ -1232,21 +1229,6 @@ impl Voice {
         }
         Ok(())
     }
-    fn finish_reply(&mut self, link: &CarManager) -> AppResult<()> {
-        if link.config().siri_reply_channel == SiriReplyChannel::Ch4 {
-            // Keep the finished writer until the session accepts ReplyEnded.
-            self.reply_ended(link)?;
-            let until = Instant::now() + Duration::from_millis(500);
-            self.ch4_exit_until = Some(until);
-            self.retry = Some(until);
-        }
-        self.writer = None;
-        self.stream = None;
-        self.phase = Phase::Waiting;
-        link.arbiter().wake();
-        Ok(())
-    }
-
     fn drain_reply(&mut self, link: &CarManager) -> AppResult<()> {
         if let Some((stream, writer)) = &mut self.previous {
             if writer.is_none() {
@@ -1261,8 +1243,9 @@ impl Voice {
                 true,
                 &mut self.retry,
             )? {
-                self.reply_ended(link)?;
+                link.send_command(HostCommand::Assistant(AssistantCommand::ReplyEnded))?;
                 self.previous = None;
+                self.assistant = Phase::Listen;
                 link.arbiter().wake();
             }
             return Ok(());
@@ -1290,6 +1273,21 @@ impl Voice {
         )? {
             self.finish_reply(link)?;
         }
+        Ok(())
+    }
+
+    fn finish_reply(&mut self, link: &CarManager) -> AppResult<()> {
+        if matches!(link.config().siri_reply_channel, SiriReplyChannel::Auto | SiriReplyChannel::Ch4) {
+            // Keep the writer until Finish is admitted, including for an empty reply.
+            link.send_command(HostCommand::Assistant(AssistantCommand::Finish))?;
+            self.assistant = Phase::Waiting;
+            self.ch4_finished = true;
+            self.owner = 0;
+        }
+        self.writer = None;
+        self.stream = None;
+        self.phase = Phase::Waiting;
+        link.arbiter().wake();
         Ok(())
     }
 }

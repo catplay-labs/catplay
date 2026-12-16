@@ -26,6 +26,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 pub(crate) struct Inner {
+    diagnostics: std::sync::OnceLock<Arc<crate::diagnostics::Diagnostics>>,
     pub(crate) handshake: Handshake,
     arbiter: AudioArbiter,
     config: Config,
@@ -53,9 +54,21 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub(crate) struct CarManager(pub(crate) Arc<Inner>);
 impl CarManager {
+    pub(crate) fn bind_diagnostics(&self, diagnostics: Arc<crate::diagnostics::Diagnostics>) {
+        self.0.diagnostics.get_or_init(|| diagnostics);
+    }
+    pub(crate) fn trace_diagnostics(&self) -> Option<&Arc<crate::diagnostics::Diagnostics>> {
+        self.0.diagnostics.get()
+    }
+    pub(crate) fn timeline(&self, direction: &'static str, event: &'static str, fields: impl FnOnce() -> serde_json::Value) {
+        if let Some(d) = self.trace_diagnostics() {
+            d.timeline(direction, event, fields);
+        }
+    }
     pub fn new(config: Config) -> Self {
         let outlet = Arc::new(Outlet::new());
         Self(Arc::new(Inner {
+            diagnostics: Default::default(),
             handshake: Default::default(),
             arbiter: AudioArbiter::new(&config),
             sink: outlet.sink(),
@@ -105,13 +118,35 @@ impl CarManager {
         &self.0.config
     }
     pub(crate) fn send_command(&self, command: HostCommand) -> AppResult<()> {
-        self.0
+        let trace = match &command {
+            HostCommand::Assistant(openlife_md::AssistantCommand::Data { .. }) => None,
+            HostCommand::Assistant(intent)
+                if self
+                    .trace_diagnostics()
+                    .is_some_and(|d| d.timeline_enabled()) =>
+            {
+                Some(format!("{intent:?}"))
+            }
+            _ => None,
+        };
+        let result = self
+            .0
             .session
             .lock()
             .expect("session mutex poisoned")
             .as_ref()
-            .ok_or("OpenLife session unavailable")?
-            .try_send(command)?;
+            .map(|session| session.try_send(command));
+        if let Some(intent) = trace {
+            use tokio::sync::mpsc::error::TrySendError;
+            let stage = match &result {
+                None => "offline",
+                Some(Ok(())) => "queued",
+                Some(Err(TrySendError::Full(_))) => "full",
+                Some(Err(TrySendError::Closed(_))) => "closed",
+            };
+            self.timeline("app->MD", "assistant.command", || json!({"intent":intent,"stage":stage}));
+        }
+        result.ok_or("OpenLife session unavailable")??;
         Ok(())
     }
     pub fn start(&self) -> Instant {
@@ -185,6 +220,7 @@ impl CarManager {
         actions: mpsc::Receiver<DiagnosticAction>,
         mut shutdown: watch::Receiver<bool>,
     ) -> AppResult<()> {
+        self.bind_diagnostics(monitor.diagnostics().clone());
         let weak = Arc::downgrade(&self.0);
         let _projection_led = crate::projection_led::ProjectionLed::start(move || {
             weak.upgrade()

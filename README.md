@@ -54,6 +54,6 @@ This fork has only been verified on the following hardware and vehicle so far (`
 ## Acknowledgments
 
 * CatPlay and Carplay2Air are developed by [catplay-labs and contributors](https://github.com/catplay-labs/catplay) (this fork is based on `f348f3d`).
-* [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) (pinned at `03b2463` in P2L) is derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl).
+* [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) (pinned at `1ad111f` in P2L) is derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl).
 * See [Sources and notices](Carlife/README.md#sources-and-notices) for component provenance and licenses.
 * Based on [LIVI](https://github.com/f-io/LIVI) by Lasse Heitgres.

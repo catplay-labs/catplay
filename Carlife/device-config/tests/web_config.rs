@@ -23,7 +23,7 @@ fn defaults_example_and_latency_units_match_contract() {
     assert_eq!(config.mic_after_tips_ms, 0);
     assert_eq!(config.ch4_sample_rate, 16000);
     assert_eq!(config.telephony_mode, TelephonyMode::Auto);
-    assert_eq!(config.siri_reply_channel, SiriReplyChannel::Ch5);
+    assert_eq!(config.siri_reply_channel, SiriReplyChannel::Auto);
     assert_eq!(serde_json::to_value(&config).unwrap().get("debug_mode"), None);
     let example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
     assert!(example == config);
@@ -33,13 +33,16 @@ fn defaults_example_and_latency_units_match_contract() {
 }
 
 #[test]
-fn legacy_config_defaults_to_ch5_and_only_explicit_channels_roundtrip() {
+fn missing_siri_channel_defaults_to_auto_and_all_modes_roundtrip() {
     let dir = temp_dir();
     let path = dir.join("config.toml");
     fs::write(&path, "telephony_mode = 'muted'\nnav_hangover_ms = 123\n").unwrap();
     let legacy = Config::load(&path, false).unwrap();
-    assert_eq!(legacy.siri_reply_channel, SiriReplyChannel::Ch5);
+    assert_eq!(legacy.siri_reply_channel, SiriReplyChannel::Auto);
+    let request: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(request.siri_reply_channel, SiriReplyChannel::Auto);
     for (name, channel) in [
+        ("auto", SiriReplyChannel::Auto),
         ("ch4", SiriReplyChannel::Ch4),
         ("ch5", SiriReplyChannel::Ch5),
         ("ch5_duplex", SiriReplyChannel::Ch5Duplex),
@@ -52,7 +55,7 @@ fn legacy_config_defaults_to_ch5_and_only_explicit_channels_roundtrip() {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains(&format!("siri_reply_channel = \"{name}\"")));
         assert!(Config::load(&path, false).unwrap() == config);
-        assert_eq!(config.restart_required_from(&legacy), channel != SiriReplyChannel::Ch5);
+        assert_eq!(config.restart_required_from(&legacy), channel != SiriReplyChannel::Auto);
         assert!(!config.network_requires_system_apply(&legacy));
     }
     fs::remove_dir_all(dir).unwrap();
@@ -245,7 +248,7 @@ fn transport_needs_restart_but_call_modes_apply_to_the_next_call() {
         changed = toml::from_str(&format!("telephony_mode = '{value}'")).unwrap();
         assert_eq!(changed.telephony_mode, mode);
         assert_eq!(serde_json::to_value(&changed).unwrap()["telephony_mode"], value);
-        assert_eq!(changed.siri_reply_channel, SiriReplyChannel::Ch5);
+        assert_eq!(changed.siri_reply_channel, SiriReplyChannel::Auto);
         assert!(!changed.restart_required_from(&applied));
     }
 }

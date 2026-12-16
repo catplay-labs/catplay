@@ -53,6 +53,7 @@ impl Voice {
                 self.cancel(link);
                 self.listen_epoch += 1;
                 if let Some((role, writer)) = self.prompt_writer.take() {
+                    link.prompt_interrupted("call");
                     link.audio(role)
                         .dropped
                         .fetch_add(writer.stats().buffered_samples as u64, Ordering::Relaxed);
@@ -138,6 +139,7 @@ impl Voice {
                 turn.stage = Stage::Starting;
                 if !turn.muted() {
                     self.assistant = Phase::Waiting;
+                    self.ch4_finished = false;
                     self.recording = false;
                     self.external_recording = false;
                     self.closing_mic = false;

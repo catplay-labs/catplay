@@ -1,8 +1,10 @@
 //! Translate the PCM crate's framed output into the corresponding OpenLife feed.
 use super::Role;
+use crate::diagnostics::AudioPath;
 use crate::{AppResult, config::SiriReplyChannel, proxy_rpc::car_manager::CarManager};
 use lycarplay_carlife_audio::{Packet, PcmError, PcmFormat, PcmReport, PcmWriter, Role as PcmRole};
 use openlife_md::{AssistantCommand, HostCommand, Media as Music, Navi};
+use serde_json::json;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -12,8 +14,29 @@ use tokio::sync::mpsc;
 impl CarManager {
     pub(crate) fn pcm_writer(&self, role: PcmRole, input: PcmFormat) -> Result<PcmWriter, PcmError> {
         let sink = self.sink().clone();
+        let diag = self.trace_diagnostics().cloned();
         PcmWriter::new(
             move |packet| {
+                if role == PcmRole::Voice
+                    && let Some(d) = &diag
+                    && d.timeline_enabled()
+                {
+                    match &packet {
+                        Packet::Format(f) => {
+                            d.audio_boundary(AudioPath::Navi, "new_format");
+                            d.timeline(
+                                "app->MD",
+                                "navi.format",
+                                || json!({"rate":f.sample_rate,"channels":f.channels,"stage":"submitted"}),
+                            );
+                        }
+                        Packet::Data { timestamp_ms, data } => d.audio_packet(AudioPath::Navi, *timestamp_ms, data.len(), "submitted"),
+                        Packet::Ended { timestamp_ms } => {
+                            d.audio_boundary(AudioPath::Navi, "ended");
+                            d.timeline("app->MD", "navi.ended", || json!({"pts_ms":timestamp_ms,"stage":"submitted"}));
+                        }
+                    }
+                }
                 match (role, packet) {
                     (PcmRole::Media, Packet::Format(f)) => sink.media(Music::Format {
                         rate: f.sample_rate,
@@ -38,7 +61,7 @@ impl CarManager {
     }
     pub(super) fn assistant_writer(&self, input: PcmFormat) -> Result<AssistantWriter, PcmError> {
         let role = match self.config().siri_reply_channel {
-            SiriReplyChannel::Ch4 => PcmRole::Voice,
+            SiriReplyChannel::Auto | SiriReplyChannel::Ch4 => PcmRole::Voice,
             SiriReplyChannel::Ch5 | SiriReplyChannel::Ch5Duplex => PcmRole::Vr,
         };
         let pending = Arc::new(Mutex::new(VecDeque::new()));

@@ -21,7 +21,10 @@ pub(crate) fn allowed(method: &str, path: &str) -> bool {
             "/carlife/api/status" | "/carlife/api/diagnostics" | "/carlife/api/config" | "/carlife/api/diag/record_ch5.wav"
         ) | (
             "POST",
-            "/carlife/api/status" | "/carlife/api/config" | "/carlife/api/diag/ch4_ch5_duplex" | "/carlife/api/diag/test_hud"
+            "/carlife/api/status"
+                | "/carlife/api/config"
+                | "/carlife/api/diag/ch4_ch5_duplex"
+                | "/carlife/api/diag/test_hud"
                 | "/carlife/api/diag/hu-sample.json"
         )
     )
@@ -91,7 +94,7 @@ fn connect(config: &Config, end: Instant) -> io::Result<UnixStream> {
     Ok(stream)
 }
 pub(crate) fn exchange(config: &Config, request: &Request) -> io::Result<Response> {
-    let limit = if request.path == "/carlife/api/diagnostics" {
+    let limit = if matches!(request.path.as_str(), "/carlife/api/diagnostics" | "/carlife/api/timeline") {
         crate::diagnostics::SOURCE_BUDGET
     } else {
         LIMIT

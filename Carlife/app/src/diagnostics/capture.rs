@@ -89,7 +89,12 @@ impl<R: Receiver> Receiver for Observed<R> {
                 if let Err(error) = super::probes::boot_snapshot(&mut self.seen, &m, &self.monitor) {
                     self.monitor.error("capture CarManager handshake", &error);
                 }
-                self.link.trace(false, m, &self.monitor);
+                self.link.trace(false, m, &self.monitor, "received");
+            } else if c.channel == frame::VR
+                && self.monitor.diagnostics().timeline_enabled()
+                && let Some(header) = super::anchors::AudioHeader::read(c)
+            {
+                header.observe(self.monitor.diagnostics(), "received");
             }
         }
         Ok(chunk)
@@ -100,6 +105,7 @@ struct Write {
     channel: u32,
     len: u64,
     control: Option<Message>,
+    audio: Option<super::anchors::AudioHeader>,
     probe_audio: bool,
 }
 impl Write {
@@ -114,12 +120,21 @@ impl Write {
                         && m.timestamp_ms
                             .is_some_and(|ts| link.probe_matches(ts, &m.body))
                 }),
+            audio: if matches!(c.channel, frame::TTS | frame::VR)
+                && link
+                    .trace_diagnostics()
+                    .is_some_and(|d| d.timeline_enabled())
+            {
+                super::anchors::AudioHeader::read(c)
+            } else {
+                None
+            },
             channel: c.channel,
             len: c.body.len() as u64,
             control: if c.channel == 1 { frame::decode(1, &c.body) } else { None },
         }
     }
-    fn complete(self, link: &CarManager, monitor: &Monitor) {
+    fn complete(self, link: &CarManager, monitor: &Monitor, stage: &'static str) {
         let stats = &link.0.stats;
         let ns = self.start.elapsed().as_nanos() as u64;
         stats.tx.fetch_add(1, Ordering::Relaxed);
@@ -135,8 +150,11 @@ impl Write {
         if self.probe_audio {
             link.probe_written();
         }
+        if let Some(header) = self.audio {
+            header.observe(monitor.diagnostics(), stage);
+        }
         if let Some(m) = self.control {
-            link.trace(true, m, monitor);
+            link.trace(true, m, monitor, stage);
         }
     }
 }
@@ -149,7 +167,11 @@ impl<W: Sender> Sender for Observed<W> {
         } else {
             self.inner.send(c).await?;
         }
-        write.complete(&self.link, &self.monitor);
+        let stage = match self.link.config().carlife_transport {
+            CarLifeTransport::Usb => "written",
+            CarLifeTransport::TcpListen => "socket_queued",
+        };
+        write.complete(&self.link, &self.monitor, stage);
         Ok(())
     }
     async fn start_confirmed(&mut self, c: Chunk) -> io::Result<WriteCompletion> {
@@ -159,7 +181,7 @@ impl<W: Sender> Sender for Observed<W> {
         let monitor = self.monitor.clone();
         Ok(Box::pin(async move {
             done.await?;
-            write.complete(&link, &monitor);
+            write.complete(&link, &monitor, "written");
             Ok(())
         }))
     }
@@ -168,7 +190,8 @@ impl<W: Sender> Sender for Observed<W> {
     }
 }
 impl CarManager {
-    fn trace(&self, outgoing: bool, message: Message, monitor: &Monitor) {
+    fn trace(&self, outgoing: bool, message: Message, monitor: &Monitor, stage: &'static str) {
+        super::anchors::control(monitor.diagnostics(), &message, if outgoing { "MD->HU" } else { "HU->MD" }, stage);
         self.0.handshake.observe(outgoing, &message);
         monitor
             .diagnostics()

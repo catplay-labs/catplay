@@ -112,7 +112,7 @@
     auto:'自动（跟随车机）', duplex_ch5:'CH5 VR 全双工', duplex_ch3_ch5:'CH3 MEDIA + CH5 MIC',
     duplex_ch4_ch5:'CH4 TTS + CH5 MIC', downlink_only:'CH4 TTS 仅下行', muted:'静音'
   };
-  const siriLabel = {ch5:'CH5 VR 半双工',ch4:'CH5 → CH4 TTS 半双工',ch5_duplex:'CH5 VR 全双工'};
+  const siriLabel = {auto:'自动（跟随车型）',ch5:'CH5 VR 半双工',ch4:'CH5 → CH4 TTS 半双工',ch5_duplex:'CH5 VR 全双工'};
   const show = (id, value) => { const node = byId(id); if (node) node.textContent = value == null ? absent : String(value); };
   const json = value => value == null ? '尚无数据' : JSON.stringify(value, null, 2);
   const bool = value => value == null ? absent : value ? '是' : '否';
@@ -270,7 +270,8 @@
   }
   const fields = Object.fromEntries(Array.from(doc.querySelectorAll('[data-path]'), input => [input.dataset.path, input]));
   const siriHelp = {
-    ch5:'先用 CH5 MIC 收音，再用 CH5 VR 回复。这是默认模式。',
+    auto:'默认跟随车型。目前通用和本田配置均使用 CH4 TTS 半双工。',
+    ch5:'先用 CH5 MIC 收音，再用 CH5 VR 回复。',
     ch4:'先用 CH5 MIC 收音，收音结束后切到 CH4 TTS 回复。',
     ch5_duplex:'CH5 VR 回复时可同时用 CH5 MIC 收音，需手机请求录音且车机支持。'
   };
