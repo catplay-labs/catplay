@@ -1,0 +1,8 @@
+[package]
+name = "catplay_encoder"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+catplay_yuv = { path = "../catplay_yuv", default-features = false }
+bytes = "1.11.0"

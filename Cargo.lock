@@ -432,6 +432,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "catplay_decoder"
+version = "0.1.0"
+dependencies = [
+ "catplay_yuv",
+ "crc32fast",
+ "openh264",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "catplay_encoder"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "catplay_yuv",
+]
+
+[[package]]
 name = "catplay_fairplay"
 version = "0.1.0"
 dependencies = [
