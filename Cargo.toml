@@ -57,7 +57,7 @@ libc = { git = "https://github.com/rust-lang/libc", rev = "a1fcda25057b609984288
 
 [profile.release]
 opt-level = "s"   # z
-lto = true
+lto = "fat"
 codegen-units = 1
 
 # [profile.release]
