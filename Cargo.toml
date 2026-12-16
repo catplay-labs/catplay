@@ -20,6 +20,7 @@ members = [
 
     "c2a/catplay_c2a",
     "c2a/catplay_fb",
+    "c2a/catplay_jpeg",
     "c2a/catplay_raster",
     "c2a/catplay_yuv",
 
@@ -73,4 +74,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.fdk-aac-sys]
+opt-level = 3
+
+[profile.release.package.catplay_jpeg]
 opt-level = 3

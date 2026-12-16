@@ -606,6 +606,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "catplay_jpeg"
+version = "0.1.0"
+
+[[package]]
 name = "catplay_lingo"
 version = "0.1.0"
 dependencies = [
