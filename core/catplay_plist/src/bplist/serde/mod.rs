@@ -4,4 +4,4 @@ pub mod decode;
 pub mod encode;
 pub mod xml;
 
-mod builder;
+pub(crate) use crate::codec::builder;

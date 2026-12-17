@@ -1,14 +1,14 @@
-//! Output backends shared by the Serde adapter. The wire writer keeps its
+//! Output backends shared by the typed codecs. The wire writer keeps its
 //! caller-owned scratch; Value construction never passes through binary floats.
 use alloc::{string::String, vec::Vec};
 
-use super::encode::{EmitError, Error};
+use super::{EmitError, EncodeError as Error};
 use crate::{
     Date, Dictionary, Uid, Value,
     bplist::wire::encode::{CollectionState, Emit, Encoder, ObjectId},
 };
 
-pub(super) trait Builder {
+pub trait Builder {
     type Item;
     type Collection;
     fn boolean(&mut self, value: bool) -> Result<Self::Item, Error>;
@@ -67,9 +67,9 @@ impl<E: Emit<Error = EmitError>> Builder for Encoder<'_, E> {
     }
 }
 
-pub(super) struct ValueBuilder;
+pub(crate) struct ValueBuilder;
 
-pub(super) enum ValueCollection {
+pub(crate) enum ValueCollection {
     Array(Vec<Value>),
     Dictionary(Dictionary, Option<String>),
 }

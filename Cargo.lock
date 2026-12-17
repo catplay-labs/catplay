@@ -652,6 +652,7 @@ dependencies = [
  "bitflags",
  "bytes",
  "catplay_plist_macros",
+ "catplay_reflect",
  "hashbrown",
  "indexmap",
  "insta",
@@ -669,6 +670,7 @@ dependencies = [
 name = "catplay_plist_macros"
 version = "0.1.0"
 dependencies = [
+ "proc-macro2",
  "quote",
  "syn",
 ]

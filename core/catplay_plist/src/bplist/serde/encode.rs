@@ -8,7 +8,7 @@ use alloc::{
 };
 use serde::{Serialize, ser};
 
-pub(super) type EmitError = Box<dyn ::core::error::Error + Send + Sync>;
+pub(crate) type EmitError = Box<dyn ::core::error::Error + Send + Sync>;
 
 #[derive(Debug)]
 pub enum Error {

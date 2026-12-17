@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub mod bplist;
 #[cfg(feature = "serde")]
+pub mod codec;
+#[cfg(feature = "serde")]
+extern crate self as catplay_plist;
+#[cfg(feature = "serde")]
 mod caching_serializer;
 #[cfg(feature = "serde")]
 mod flex_bool;
