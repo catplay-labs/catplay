@@ -1,24 +1,21 @@
-#![cfg(feature = "serde")]
+#![cfg(feature = "codec")]
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
 };
 
+use catplay_plist::codec::{Plist, decode};
 use catplay_plist::{
     CachingSerializer, PlistByteArray, Value,
-    bplist::{
-        serde::decode,
-        wire::{
-            decode::Document,
-            encode::{Collection, RefEdge, Scratch},
-            scalar::ScalarEncoder,
-            xml,
-        },
+    bplist::wire::{
+        decode::Document,
+        encode::{Collection, RefEdge, Scratch},
+        scalar::ScalarEncoder,
+        xml,
     },
     from_bytes, plist_struct,
 };
-use serde::Serialize;
 
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
@@ -100,7 +97,8 @@ unsafe impl GlobalAlloc for CountAllocator {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Plist)]
+#[plist(encode_only)]
 struct Message<'a> {
     name: &'a str,
     icon: &'a PlistByteArray,
@@ -109,8 +107,7 @@ struct Message<'a> {
 
 plist_struct! {
     struct BorrowedMessage<'a> {
-        // This fixture tests encoding; the macro also derives Deserialize.
-        #[serde(skip_deserializing)]
+
         pub payload: &'a [u8],
         pub label: &'a str,
     }
@@ -125,8 +122,8 @@ plist_struct! {
 
 #[test]
 fn borrowed_plist_struct_decodes_without_allocations() {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
+    #[derive(Plist)]
+    #[plist(encode_only)]
     struct Encoded<'a> {
         payload: &'a PlistByteArray,
         label: &'a str,
@@ -162,7 +159,7 @@ fn borrowed_plist_struct_encodes_without_allocations_with_fixed_storage() {
     let mut used = 0;
 
     let allocations = count_allocs(|| {
-        catplay_plist::bplist::serde::encode::encode(
+        catplay_plist::codec::encode::encode(
             &message,
             Scratch {
                 offsets: &mut offsets,
@@ -182,7 +179,7 @@ fn borrowed_plist_struct_encodes_without_allocations_with_fixed_storage() {
     let decoded: Value = from_bytes(&output[..used]).unwrap();
     let dict = decoded.as_dictionary().unwrap();
     assert_eq!(dict.get("label").unwrap().as_string().unwrap(), "CarPlay");
-    // A plain &[u8] is serialized by Serde as a sequence, not plist Data.
+    // A plain &[u8] encodes as a sequence of integers.
     assert_eq!(dict.get("payload").unwrap().as_array().unwrap().len(), 4);
 
     let mut serializer = CachingSerializer::new(1024);

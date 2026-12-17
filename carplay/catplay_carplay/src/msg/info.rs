@@ -4,7 +4,7 @@ use crate::{
     msg::{AudioFormat, AudioType, DisplayFeature, ExtendedFeature, LimitedUIElement, PrimaryInputDevice, StreamType},
 };
 use catplay_plist::{FlexBool, FlexU64, PlistByteArray, downcast_enum_to_legacy_u64, plist_struct};
-use serde::Deserialize;
+use catplay_plist::{Input, codec::Error};
 
 plist_struct! {
     pub struct InfoMessage {
@@ -29,7 +29,7 @@ plist_struct! {
     pub struct InfoMessageResponse {
         pub audio_formats: Vec<AudioFormatStruct>,
         pub audio_latencies: Vec<AudioLatency>,
-        #[serde(rename = "bluetoothIDs", default)]
+        #[plist(rename = "bluetoothIDs", default)]
         pub bluetooth_ids: Vec<String>,
         #[plist(rename = "deviceID")]
         pub device_id: String,
@@ -49,9 +49,9 @@ plist_struct! {
         pub keep_alive_low_power: bool,
         #[plist(default)]
         pub keep_alive_send_stats_as_body: bool,
-        #[serde(rename = "limitedUIElements", default)]
+        #[plist(rename = "limitedUIElements", default)]
         pub limited_ui_elements: Vec<LimitedUIElement>,
-        #[serde(rename = "limitedUI", default)]
+        #[plist(rename = "limitedUI", default)]
         pub limited_ui: FlexBool,
         pub manufacturer: String,
         pub model: String,
@@ -91,25 +91,23 @@ plist_struct! {
     }
 }
 
-fn deserialize_audio_stream_type<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<StreamType, D::Error> {
-    let value = FlexU64::deserialize(deserializer)?;
-    StreamType::deserialize(serde::de::value::U64Deserializer::<D::Error>::new(*value))
+fn deserialize_audio_stream_type(input: Input<'_>) -> Result<StreamType, Error> {
+    let n = input.decode::<FlexU64>()?;
+    Input::value(&catplay_plist::Value::from(*n)).decode()
 }
 
-fn deserialize_optional_audio_stream_type<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<StreamType>, D::Error> {
-    Option::<FlexU64>::deserialize(deserializer)?
-        .map(|value| StreamType::deserialize(serde::de::value::U64Deserializer::<D::Error>::new(*value)))
-        .transpose()
+fn deserialize_optional_audio_stream_type(input: Input<'_>) -> Result<Option<StreamType>, Error> {
+    deserialize_audio_stream_type(input).map(Some)
 }
 
 plist_struct! {
     pub struct AudioFormatStruct {
-        #[serde(default, with = "downcast_enum_to_legacy_u64::option")]
+        #[plist(default, with = "downcast_enum_to_legacy_u64::option")]
         pub audio_input_formats: Option<AudioFormat>,
-        #[serde(default, with = "downcast_enum_to_legacy_u64::option")]
+        #[plist(default, with = "downcast_enum_to_legacy_u64::option")]
         pub audio_output_formats: Option<AudioFormat>,
         #[plist(rename = "type")]
-        #[serde(deserialize_with = "deserialize_audio_stream_type")]
+        #[plist(deserialize_with = "deserialize_audio_stream_type")]
         pub stream_type: StreamType,
         /// Absent in v210.81
         pub audio_type: Option<AudioType>
@@ -120,7 +118,7 @@ plist_struct! {
     pub struct AudioLatency {
         #[plist(rename = "type")]
         /// Absent in v210.81
-        #[serde(default, deserialize_with = "deserialize_optional_audio_stream_type")]
+        #[plist(default, deserialize_with = "deserialize_optional_audio_stream_type")]
         pub stream_type: Option<StreamType>,
         pub audio_type: Option<AudioType>,
         pub sr: Option<FlexU64>,

@@ -1,11 +1,42 @@
-use super::{Builder, EmitError, EncodeError as Error, Mode, builder::ValueBuilder};
+use super::{Builder, Mode, builder::ValueBuilder};
 use crate::{
     Date, Dictionary, Integer, PlistByteArray, Uid, Value,
-    bplist::wire::encode::{Encoder, Scratch},
+    bplist::wire::encode::{self as wire, Encoder, Scratch},
 };
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 
+use core::fmt;
+pub(crate) type EmitError = Box<dyn ::core::error::Error + Send + Sync>;
+
+#[derive(Debug)]
+pub enum Error {
+    Core(wire::Error<EmitError>),
+    Message(String),
+    MissingValue,
+    InvalidMap,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Core(e) => write!(f, "bplist writer: {e:?}"),
+            Self::Message(s) => f.write_str(s),
+            Self::MissingValue => f.write_str("plist value is absent"),
+            Self::InvalidMap => f.write_str("invalid plist dictionary"),
+        }
+    }
+}
+impl ::core::error::Error for Error {}
+impl From<wire::Error<EmitError>> for Error {
+    fn from(e: wire::Error<EmitError>) -> Self {
+        Self::Core(e)
+    }
+}
+
 pub trait Encode {
+    fn as_key(&self) -> Result<&str, Error> {
+        Err(Error::InvalidMap)
+    }
     fn encode<B: Builder>(&self, b: &mut B, mode: Mode) -> Result<Option<B::Item>, Error>;
 }
 
@@ -46,6 +77,9 @@ pub fn named<B: Builder, T: Encode + ?Sized>(b: &mut B, key: &str, v: &T, mode: 
 }
 
 impl<T: Encode + ?Sized> Encode for &T {
+    fn as_key(&self) -> Result<&str, Error> {
+        (**self).as_key()
+    }
     fn encode<B: Builder>(&self, b: &mut B, m: Mode) -> Result<Option<B::Item>, Error> {
         (**self).encode(b, m)
     }
@@ -72,8 +106,22 @@ macro_rules! scalar {
     };
 }
 scalar!(bool,boolean,v=>*v);
-scalar!(str,string,v=>v);
-scalar!(String,string,v=>v);
+impl Encode for str {
+    fn as_key(&self) -> Result<&str, Error> {
+        Ok(self)
+    }
+    fn encode<B: Builder>(&self, b: &mut B, _: Mode) -> Result<Option<B::Item>, Error> {
+        b.string(self).map(Some)
+    }
+}
+impl Encode for String {
+    fn as_key(&self) -> Result<&str, Error> {
+        Ok(self)
+    }
+    fn encode<B: Builder>(&self, b: &mut B, _: Mode) -> Result<Option<B::Item>, Error> {
+        b.string(self).map(Some)
+    }
+}
 scalar!(Date,date,v=>*v);
 scalar!(Uid,uid,v=>v.get());
 scalar!(PlistByteArray,data,v=>v.as_ref());
@@ -110,15 +158,13 @@ impl Encode for Value {
         }
     }
 }
-fn map<'a, B: Builder, T: Encode + 'a>(b: &mut B, iter: impl Iterator<Item = (&'a String, &'a T)>) -> Result<Option<B::Item>, Error> {
+fn map<'a, B: Builder, K: Encode + 'a, T: Encode + 'a>(
+    b: &mut B,
+    iter: impl Iterator<Item = (&'a K, &'a T)>,
+) -> Result<Option<B::Item>, Error> {
     let mut state = b.begin_dict()?;
     for (key, value) in iter {
-        let name = b.string(key)?;
-        b.child(&mut state, name)?;
-        let item = value
-            .encode(b, Mode::Explicit)?
-            .ok_or(Error::MissingValue)?;
-        b.child(&mut state, item)?;
+        entry(b, &mut state, key.as_key()?, value)?;
     }
     b.end(state).map(Some)
 }
@@ -127,7 +173,7 @@ impl Encode for Dictionary {
         map(b, self.iter())
     }
 }
-impl<T: Encode> Encode for BTreeMap<String, T> {
+impl<K: Encode, T: Encode> Encode for BTreeMap<K, T> {
     fn encode<B: Builder>(&self, b: &mut B, _: Mode) -> Result<Option<B::Item>, Error> {
         map(b, self.iter())
     }
@@ -153,4 +199,14 @@ impl<T: Encode, const N: usize> Encode for [T; N] {
     fn encode<B: Builder>(&self, b: &mut B, m: Mode) -> Result<Option<B::Item>, Error> {
         self.as_slice().encode(b, m)
     }
+}
+
+/// Maps emit the key before the value and represent optional entries explicitly.
+pub fn entry<B: Builder, T: Encode + ?Sized>(b: &mut B, state: &mut B::Collection, key: &str, value: &T) -> Result<(), Error> {
+    let name = b.string(key)?;
+    b.child(state, name)?;
+    let item = value
+        .encode(b, Mode::Explicit)?
+        .ok_or(Error::MissingValue)?;
+    b.child(state, item)
 }

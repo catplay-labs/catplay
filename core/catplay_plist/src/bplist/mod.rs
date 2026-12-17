@@ -1,12 +1,12 @@
-#[cfg(feature = "serde")]
-pub mod serde;
+#[cfg(feature = "codec")]
+use crate::codec;
 pub mod wire;
 
 #[cfg(feature = "alloc")]
 use self::wire::encode::{self, Collection, RefEdge, Scratch, ScratchKind};
-#[cfg(feature = "serde")]
+#[cfg(feature = "codec")]
 use crate::{PlistError, PlistResult};
-#[cfg(feature = "serde")]
+#[cfg(feature = "codec")]
 use alloc::string::ToString;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -61,7 +61,7 @@ impl ScratchBuffers {
         Ok(())
     }
 
-    /// Borrows the reusable buffers for a wire encoder without requiring Serde.
+    /// Borrows the reusable buffers for a wire encoder.
     pub fn as_scratch(&mut self) -> Scratch<'_> {
         Scratch {
             offsets: &mut self.offsets,
@@ -71,16 +71,16 @@ impl ScratchBuffers {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(feature = "codec")]
 impl ScratchBuffers {
-    fn measure<T: ::serde::Serialize + ?Sized>(&mut self, value: &T) -> PlistResult<usize> {
+    fn measure<T: crate::codec::Encode + ?Sized>(&mut self, value: &T) -> PlistResult<usize> {
         // The first traversal measures the exact serialized length and warms scratch.
         // Collection edges remain necessary for nested forward-only output.
         loop {
             let mut size = 0usize;
             let mut overflow = false;
             let scratch = self.as_scratch();
-            match serde::encode::encode(value, scratch, |chunk| {
+            match codec::encode::encode(value, scratch, |chunk| {
                 if let Some(next) = size.checked_add(chunk.len()) {
                     size = next;
                 } else {
@@ -90,7 +90,7 @@ impl ScratchBuffers {
             }) {
                 Ok(()) if !overflow => return Ok(size),
                 Ok(()) => return Err(PlistError::UnexpectedState),
-                Err(serde::encode::Error::Core(encode::Error::ScratchTooSmall { kind, needed, .. })) => {
+                Err(codec::encode::Error::Core(encode::Error::ScratchTooSmall { kind, needed, .. })) => {
                     self.grow(kind, needed)
                         .map_err(|_| PlistError::UnexpectedState)?;
                 }
@@ -99,12 +99,12 @@ impl ScratchBuffers {
         }
     }
 
-    pub fn encode_into<T: ::serde::Serialize + ?Sized>(&mut self, value: &T, dst: &mut BytesMut) -> PlistResult<()> {
+    pub fn encode_into<T: crate::codec::Encode + ?Sized>(&mut self, value: &T, dst: &mut BytesMut) -> PlistResult<()> {
         let encoded_size = self.measure(value)?;
         dst.reserve(encoded_size);
         let start = dst.len();
         let scratch = self.as_scratch();
-        match serde::encode::encode(value, scratch, |chunk| {
+        match codec::encode::encode(value, scratch, |chunk| {
             dst.extend_from_slice(chunk);
             Ok::<(), Infallible>(())
         }) {
@@ -122,16 +122,16 @@ impl ScratchBuffers {
 
     /// Encodes in one traversal when scratch has enough capacity. A capacity
     /// miss truncates the partial output, grows scratch, and retries.
-    pub fn encode_into_reusing_capacity<T: ::serde::Serialize + ?Sized>(&mut self, value: &T, dst: &mut BytesMut) -> PlistResult<()> {
+    pub fn encode_into_reusing_capacity<T: crate::codec::Encode + ?Sized>(&mut self, value: &T, dst: &mut BytesMut) -> PlistResult<()> {
         let start = dst.len();
         loop {
             let scratch = self.as_scratch();
-            match serde::encode::encode(value, scratch, |chunk| {
+            match codec::encode::encode(value, scratch, |chunk| {
                 dst.extend_from_slice(chunk);
                 Ok::<(), Infallible>(())
             }) {
                 Ok(()) => return make_root_first(&mut dst[start..]),
-                Err(serde::encode::Error::Core(encode::Error::ScratchTooSmall { kind, needed, .. })) => {
+                Err(codec::encode::Error::Core(encode::Error::ScratchTooSmall { kind, needed, .. })) => {
                     dst.truncate(start);
                     self.grow(kind, needed)
                         .map_err(|_| PlistError::UnexpectedState)?;
@@ -145,7 +145,7 @@ impl ScratchBuffers {
     }
 
     /// Emits into a caller-owned sink after measuring the required scratch.
-    pub fn encode_to_writer<T: ::serde::Serialize + ?Sized, W: wire::encode::Emit>(&mut self, value: &T, dst: &mut W) -> PlistResult<()>
+    pub fn encode_to_writer<T: crate::codec::Encode + ?Sized, W: wire::encode::Emit>(&mut self, value: &T, dst: &mut W) -> PlistResult<()>
     where
         W::Error: core::error::Error + Send + Sync + 'static,
     {
@@ -158,7 +158,7 @@ impl ScratchBuffers {
 
 /// CarPlay 210 reads the root directly at byte 8 instead of consulting the
 /// trailer's top-object index. Move its complete body there and repair offsets.
-#[cfg(feature = "serde")]
+#[cfg(feature = "codec")]
 fn make_root_first(data: &mut [u8]) -> PlistResult<()> {
     if data.len() < 41 || &data[..8] != b"bplist00" {
         return Err(PlistError::UnexpectedState);
@@ -219,14 +219,14 @@ fn make_root_first(data: &mut [u8]) -> PlistResult<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(all(test, feature = "codec"))]
 mod tests {
     use super::*;
-    use ::serde::Serialize;
+    use crate::codec::Encode;
     use alloc::collections::BTreeMap;
 
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
+    #[derive(crate::codec::Plist)]
+    #[plist(encode_only)]
     struct Sample<'a> {
         label: &'a str,
         data: &'a crate::PlistByteArray,
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(&cached[..], data);
     }
 
-    fn check<T: Serialize>(value: &T) {
+    fn check<T: Encode>(value: &T) {
         let mut new = BytesMut::new();
         ScratchBuffers::default()
             .encode_into(value, &mut new)

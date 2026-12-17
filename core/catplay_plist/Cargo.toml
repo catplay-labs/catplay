@@ -4,16 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["serde"]
+default = ["codec"]
 alloc = ["dep:bytes", "dep:time", "dep:indexmap", "dep:hashbrown", "base64/alloc"]
-serde = ["alloc", "dep:catplay_reflect", "dep:catplay_plist_macros", "dep:serde", "dep:serde_repr", "dep:serde_with", "dep:bitflags", "dep:log", "dep:thiserror"]
+codec = ["alloc", "dep:catplay_reflect", "dep:catplay_plist_macros", "dep:bitflags", "dep:log", "dep:thiserror"]
 
 [dependencies]
 catplay_reflect = { path = "../catplay_reflect", optional = true }
 catplay_plist_macros = { path = "../catplay_plist_macros", optional = true }
-serde = { version = "1.0.219", optional = true, default-features = false, features = ["alloc", "derive"] }
-serde_repr = { version = "0.1.20", optional = true }
-serde_with = { version = "3.14.0", optional = true, default-features = false, features = ["alloc", "macros"] }
 bitflags = { optional = true, version = "2.9.1" }
 log = { version = "0.4.29", optional = true }
 bytes = { optional = true, version = "1.10.1", default-features = false }

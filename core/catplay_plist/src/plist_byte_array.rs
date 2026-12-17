@@ -1,10 +1,6 @@
-#[cfg(feature = "serde")]
-use alloc::borrow::ToOwned;
 use alloc::vec::Vec;
 use bytes::Bytes;
 use core::{fmt, ops::Deref};
-#[cfg(feature = "serde")]
-use serde::{de, ser};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlistByteArray(pub(crate) Bytes);
@@ -87,52 +83,6 @@ impl Deref for PlistByteArray {
 
     fn deref(&self) -> &Self::Target {
         self.as_ref()
-    }
-}
-
-#[cfg(feature = "serde")]
-impl ser::Serialize for PlistByteArray {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: ser::Serializer,
-    {
-        serializer.serialize_bytes(self.as_ref())
-    }
-}
-
-#[cfg(feature = "serde")]
-struct DataVisitor;
-
-#[cfg(feature = "serde")]
-impl de::Visitor<'_> for DataVisitor {
-    type Value = PlistByteArray;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a byte array")
-    }
-
-    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        self.visit_byte_buf(v.to_owned())
-    }
-
-    fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(v.into())
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> de::Deserialize<'de> for PlistByteArray {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: de::Deserializer<'de>,
-    {
-        deserializer.deserialize_byte_buf(DataVisitor)
     }
 }
 

@@ -1,4 +1,4 @@
-#![cfg(feature = "serde")]
+#![cfg(feature = "codec")]
 
 use catplay_plist::{Value, bplist::wire::decode::Document, from_bytes};
 

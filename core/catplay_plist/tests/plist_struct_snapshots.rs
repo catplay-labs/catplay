@@ -1,4 +1,4 @@
-#![cfg(feature = "serde")]
+#![cfg(feature = "codec")]
 
 use catplay_plist::{PlistByteArray, from_bytes, from_xml_bytes, plist_struct, to_writer_binary, to_writer_xml};
 #[cfg(debug_assertions)]
@@ -28,7 +28,7 @@ struct Snapshot {
 
 fn round_trip<T>(case: &'static str, value: &T) -> Snapshot
 where
-    T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq,
+    T: catplay_plist::Encode + catplay_plist::Owned + std::fmt::Debug + PartialEq,
 {
     let mut binary = Vec::new();
     to_writer_binary(&mut binary, value).unwrap();

@@ -7,7 +7,7 @@ plist_struct! {
         pub app_states: Vec<AppStateChanged>,
         #[plist(default)]
         pub resources: Vec<ResourceChanged>,
-        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[plist(default, skip_serializing_if = "String::is_empty")]
         pub reason_str: String,
     }
 }

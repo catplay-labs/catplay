@@ -70,7 +70,11 @@ fn field_name(name: &Ident) -> String {
 pub fn expand(item: DeriveInput) -> syn::Result<TokenStream> {
     let opts = options(&item.attrs)?;
     let name = &item.ident;
-    let (generics, types, bounds) = item.generics.split_for_impl();
+    let mut encode_generics = item.generics.clone();
+    for param in encode_generics.type_params_mut() {
+        param.bounds.push(syn::parse_quote!(__p::Encode));
+    }
+    let (generics, types, bounds) = encode_generics.split_for_impl();
     let mut decode_generics = item.generics.clone();
     let lifetime = if let Some(l) = item.generics.lifetimes().next() {
         l.lifetime.clone()
@@ -78,7 +82,16 @@ pub fn expand(item: DeriveInput) -> syn::Result<TokenStream> {
         decode_generics.params.push(syn::parse_quote!('__input));
         syn::parse_quote!('__input)
     };
-    let (dg, _, _) = decode_generics.split_for_impl();
+    for param in decode_generics.type_params_mut() {
+        param.bounds.push(syn::parse_quote!(__p::Decode<#lifetime>));
+    }
+    if matches!(item.data, Data::Struct(_)) {
+        decode_generics
+            .make_where_clause()
+            .predicates
+            .push(syn::parse_quote!(Self: Default));
+    }
+    let (dg, _, decode_bounds) = decode_generics.split_for_impl();
     let (metadata, write, read) = match &item.data {
         Data::Struct(s) => structure(&s.fields)?,
         Data::Enum(e) => enumeration(&item, e, &opts)?,
@@ -86,7 +99,7 @@ pub fn expand(item: DeriveInput) -> syn::Result<TokenStream> {
     };
     let decode = (!opts.encode_only).then(|| {
         quote! {
-            impl #dg __p::Decode<#lifetime> for #name #types #bounds{
+            impl #dg __p::Decode<#lifetime> for #name #types #decode_bounds{
                 fn decode(input:__p::Input<#lifetime>)->Result<Self,__p::Error>{#read}
             }
         }
@@ -189,9 +202,11 @@ fn enumeration(item: &DeriveInput, e: &syn::DataEnum, opts: &Options) -> syn::Re
         let id = &v.ident;
         let o = options(&v.attrs)?;
         let key = o.rename.unwrap_or_else(|| {
-            let mut s = id.to_string();
-            if !opts.external {
-                s[..1].make_ascii_lowercase()
+            let mut s = id.to_string().trim_start_matches("r#").to_owned();
+            if !opts.external
+                && let Some(first) = s.get_mut(..1)
+            {
+                first.make_ascii_lowercase()
             }
             s
         });
@@ -215,7 +230,7 @@ fn enumeration(item: &DeriveInput, e: &syn::DataEnum, opts: &Options) -> syn::Re
                     read.push(quote!(if let Ok(v)=input.decode(){return Ok(Self::#id(v))}));
                 } else {
                     write.push(quote!(Self::#id(v)=>__p::encode::named(b,#key,v,mode)));
-                    read.push(quote!(#key=>payload.ok_or(__p::Error::TypeMismatch)?.decode().map(Self::#id)));
+                    read.push(quote!(#key=>payload.ok_or_else(||__p::Error::Message("invalid type: unit variant, expected newtype variant".into()))?.decode().map(Self::#id)));
                 }
             }
             _ => return Err(syn::Error::new_spanned(v, "expected a unit or newtype variant")),

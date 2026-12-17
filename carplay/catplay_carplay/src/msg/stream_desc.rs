@@ -8,7 +8,7 @@ use catplay_plist::{downcast_enum_to_legacy_u64, plist_enum_untagged, plist_stru
 
 plist_struct! {
     pub struct StreamDescriptionAudio {
-        #[serde(
+        #[plist(
             rename = "streamConnectionID",
             with = "u64_as_i64"
         )]
@@ -16,7 +16,7 @@ plist_struct! {
         #[plist(rename = "type")]
         pub stream_type: StreamType,
 
-        #[serde(with = "downcast_enum_to_legacy_u64")]
+        #[plist(with = "downcast_enum_to_legacy_u64")]
         pub audio_format: AudioFormat,
         pub audio_latency_ms: u64,
         pub audio_loopback: Option<bool>,
@@ -56,7 +56,7 @@ plist_struct! {
         #[plist(rename = "type")]
         pub stream_type: StreamType, // LegacyAudio (96)
 
-        #[serde(rename = "streamConnectionID", with = "u64_as_i64", default)]
+        #[plist(rename = "streamConnectionID", with = "u64_as_i64", default)]
         pub stream_connection_id: u64, // default 0
 
         #[plist(default)]
@@ -68,7 +68,7 @@ plist_struct! {
         #[plist(default)]
         pub using_screen: bool, // default false
 
-        #[serde(with = "downcast_enum_to_legacy_u64")]
+        #[plist(with = "downcast_enum_to_legacy_u64")]
         pub audio_format: AudioFormat,
     }
 }
@@ -96,7 +96,7 @@ impl StreamDescriptionAudioLegacy {
 
 plist_struct! {
     pub struct StreamDescriptionScreen {
-        #[serde(
+        #[plist(
             rename = "streamConnectionID",
             with = "u64_as_i64"
         )]
@@ -129,7 +129,7 @@ plist_struct! {
         pub data_port: u16,
         #[plist(rename = "type")]
         pub stream_type: StreamType,
-        #[serde(
+        #[plist(
             rename = "streamConnectionID",
             with = "u64_as_i64",
             default
@@ -155,7 +155,7 @@ plist_struct! {
         pub sr: Option<f32>,
         #[plist(rename = "type")]
         pub stream_type: StreamType,
-        #[serde(
+        #[plist(
             rename = "streamConnectionID",
             with = "u64_as_i64"
         )]
@@ -259,7 +259,9 @@ mod tests {
 
     #[test]
     fn response_without_stream_connection_id_deserializes_as_audio() {
-        let response: StreamDescriptionResponse = serde_json::from_str(r#"{"dataPort":65526,"type":100}"#).unwrap();
+        let response: StreamDescriptionResponse =
+            catplay_plist::from_xml_bytes(b"<dict><key>dataPort</key><integer>65526</integer><key>type</key><integer>100</integer></dict>")
+                .unwrap();
 
         assert_eq!(response.data_port, 65526);
         assert_eq!(response.stream_type, StreamType::MainAudio);

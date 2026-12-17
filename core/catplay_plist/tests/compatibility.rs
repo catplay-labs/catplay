@@ -1,4 +1,4 @@
-#![cfg(feature = "serde")]
+#![cfg(feature = "codec")]
 
 use catplay_plist::*;
 
@@ -47,7 +47,7 @@ fn dict(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Dictionary(Dictionary::from_iter(entries))
 }
 
-fn decode<T: serde::de::DeserializeOwned>(input: Value) -> [Result<T, String>; 3] {
+fn decode<T: catplay_plist::Owned>(input: Value) -> [Result<T, String>; 3] {
     let mut binary = Vec::new();
     let mut xml = Vec::new();
     to_writer_binary(&mut binary, &input).unwrap();
@@ -59,7 +59,7 @@ fn decode<T: serde::de::DeserializeOwned>(input: Value) -> [Result<T, String>; 3
     ]
 }
 
-fn rejects<T: serde::de::DeserializeOwned + std::fmt::Debug>(input: Value, reasons: [&str; 3]) {
+fn rejects<T: catplay_plist::Owned + std::fmt::Debug>(input: Value, reasons: [&str; 3]) {
     for (result, reason) in decode::<T>(input).into_iter().zip(reasons) {
         let error = result.unwrap_err();
         assert!(error.contains(reason), "{error} should contain {reason}");
@@ -284,4 +284,26 @@ fn binary_struct_rejects_duplicate_tags() {
             .to_string()
             .contains("duplicate field `type`")
     );
+}
+
+#[derive(Debug, PartialEq, codec::Plist)]
+#[plist(external)]
+enum Payload {
+    Byte(u8),
+    Unit,
+}
+
+#[test]
+fn external_tag_distinguishes_absent_payload_from_invalid_payload() {
+    rejects::<Payload>("Byte".into(), ["invalid type: unit variant, expected newtype variant"; 3]);
+    rejects::<Payload>(dict([("Byte", 256u64.into())]), ["invalid value: integer `256`, expected u8"; 3]);
+    rejects::<Payload>(dict([("Byte", "1".into())]), ["invalid type: string"; 3]);
+    for result in decode::<Payload>(dict([("Unit", "abc".into())])) {
+        assert_eq!(result.unwrap(), Payload::Unit);
+    }
+    let valid = dict([("Byte", 255u64.into())]);
+    assert_eq!(to_value(&Payload::Byte(255)).unwrap(), valid);
+    for result in decode::<Payload>(valid) {
+        assert_eq!(result.unwrap(), Payload::Byte(255));
+    }
 }

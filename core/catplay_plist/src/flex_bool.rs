@@ -2,8 +2,8 @@ use alloc::string::String;
 use core::ops::Deref;
 
 /// Some CarPlay HUs send improper booleans that violate the spec, for example: `"oemIconVisible": String("1")`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
-#[serde(untagged)]
+#[derive(Debug, Clone, crate::codec::Plist, PartialEq)]
+#[plist(untagged)]
 pub enum FlexBool {
     Bool(bool),
     Int(i64),

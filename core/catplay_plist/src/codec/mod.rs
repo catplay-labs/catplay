@@ -1,14 +1,16 @@
 //! Typed plist operations. Binary inputs borrow their document and XML inputs
 //! share the same decoding logic through an owned Value.
-pub mod builder;
+mod builder;
 pub mod decode;
 pub mod encode;
-pub(crate) use crate::bplist::serde::encode::EmitError;
-pub use crate::bplist::serde::encode::Error as EncodeError;
+pub mod xml;
 pub use builder::Builder;
-pub use catplay_reflect::{static_objects, static_strings};
+#[doc(hidden)]
+pub use catplay_reflect::static_objects;
 pub use decode::{Decode, Error, Input, Parsed};
+pub(crate) use encode::EmitError;
 pub use encode::Encode;
+pub use encode::Error as EncodeError;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
     Root,
@@ -32,9 +34,14 @@ pub fn read_fields<'a, H: catplay_reflect::StaticHandle<Target = Field> + Copy, 
     mut assign: impl FnMut(H, Input<'a>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut seen = [false; N];
-    input.entries(|key, value| {
+    // Visit binary fields in reverse for dictionary semantics so overwritten
+    // values are never decoded, even when their types are invalid.
+    input.visit(input.last_wins, |key, value| {
         if let Some((index, field)) = fields.iter().enumerate().find(|(_, h)| h.get().key == key) {
             if core::mem::replace(&mut seen[index], true) {
+                if input.last_wins {
+                    return Ok(());
+                }
                 return Err(Error::duplicate(key));
             }
             assign(*field, value)?;

@@ -1,9 +1,5 @@
 use bytes::{Bytes, BytesMut};
-use serde::{
-    Deserialize, Deserializer,
-    de::Visitor,
-    ser::{Serialize, Serializer},
-};
+use catplay_plist::codec::{Builder, Decode, Encode, EncodeError, Error, Input, Mode};
 use std::{fmt, ops::Deref, str::Utf8Error};
 
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -65,53 +61,14 @@ impl RtspString {
     }
 }
 
-impl Serialize for RtspString {
-    #[inline]
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.as_str())
+impl Encode for RtspString {
+    fn encode<B: Builder>(&self, b: &mut B, mode: Mode) -> Result<Option<B::Item>, EncodeError> {
+        self.as_str().encode(b, mode)
     }
 }
-
-impl<'de> Deserialize<'de> for RtspString {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct RtspStringVisitor;
-
-        impl<'de> Visitor<'de> for RtspStringVisitor {
-            type Value = RtspString;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a UTF-8 string")
-            }
-
-            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(RtspString::from_string(v.to_owned()))
-            }
-
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(RtspString::from_string(v.to_owned()))
-            }
-
-            fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(RtspString::from_string(v))
-            }
-        }
-
-        deserializer.deserialize_str(RtspStringVisitor)
+impl<'a> Decode<'a> for RtspString {
+    fn decode(input: Input<'a>) -> Result<Self, Error> {
+        input.decode().map(Self::from_string)
     }
 }
 
@@ -204,8 +161,8 @@ fn split_to_works_for_static_and_alloc_variants() {
 #[test]
 fn serialize_deserialize_cycle_works_for_all_variants() {
     fn run_case(input: RtspString) {
-        let serialized = serde_json::to_string(&input).unwrap();
-        let out: RtspString = serde_json::from_str(&serialized).unwrap();
+        let serialized = catplay_plist::to_value(&input).unwrap();
+        let out: RtspString = catplay_plist::from_value(&serialized).unwrap();
 
         assert_eq!(input.as_str(), out.as_str());
     }

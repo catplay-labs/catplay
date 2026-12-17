@@ -1,4 +1,4 @@
-#![cfg(feature = "serde")]
+#![cfg(feature = "codec")]
 use catplay_plist::{
     Dictionary, Value,
     codec::{Parsed, Plist, encode},
@@ -40,7 +40,7 @@ fn select_then_decode_from_same_document() {
 }
 
 #[test]
-fn binary_field_order_matches_existing_writer() {
+fn fixed_scratch_preserves_optional_fields() {
     use catplay_plist::bplist::ScratchBuffers;
     catplay_plist::plist_struct! {
         struct Reference {
@@ -74,12 +74,19 @@ fn binary_field_order_matches_existing_writer() {
             Ok::<_, core::convert::Infallible>(())
         })
         .unwrap();
-        let mut original = Vec::new();
-        catplay_plist::bplist::serde::encode::encode(&reference, scratch.as_scratch(), |chunk| {
-            original.extend_from_slice(chunk);
-            Ok::<_, core::convert::Infallible>(())
-        })
-        .unwrap();
-        assert_eq!(output, original);
+        assert_eq!(catplay_plist::from_bytes::<Command>(&output).unwrap(), cmd);
     }
+}
+
+#[test]
+fn generic_fields_keep_their_concrete_codec() {
+    catplay_plist::plist_struct! {
+        struct Envelope<T> {
+            payload: T,
+        }
+    }
+    let value = Envelope { payload: 42u16 };
+    let raw = catplay_plist::to_value(&value).unwrap();
+    assert_eq!(catplay_plist::from_value::<Envelope<u16>>(&raw).unwrap(), value);
+    assert!(catplay_plist::from_value::<Envelope<String>>(&raw).is_err());
 }
