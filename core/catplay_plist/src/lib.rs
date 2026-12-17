@@ -121,6 +121,8 @@ impl<S: Serialize + DeserializeOwned + fmt::Debug> PlistSerializable for S {
 
 #[cfg(feature = "serde")]
 pub mod libs {
+    #[doc(hidden)]
+    pub use catplay_plist_macros::declaration;
     pub mod serde_with {
         pub use serde_with::*;
     }
@@ -209,6 +211,7 @@ macro_rules! plist_struct {
         $vis:vis struct $name:ident $(<$($gen:tt),*>)? { $($body:tt)* }
     ) => {
 
+        #[$crate::libs::declaration]
         #[derive(Debug, Clone, $crate::libs::serde::Serialize, $crate::libs::serde::Deserialize, Default, PartialEq)]
         #[$crate::libs::serde_with::skip_serializing_none]
         #[serde(rename_all = "camelCase")]
@@ -219,6 +222,7 @@ macro_rules! plist_struct {
     (
         $vis:vis struct $name:ident $(<$($gen:tt),*>)? ( $($body:tt)* );
     ) => {
+        #[$crate::libs::declaration]
         #[derive(Debug, Clone, $crate::libs::serde::Serialize, $crate::libs::serde::Deserialize, Default, PartialEq)]
         #[$crate::libs::serde_with::skip_serializing_none]
         #[serde(rename_all = "camelCase")]
@@ -233,6 +237,7 @@ macro_rules! plist_enum {
         $(#[$meta:meta])*
         $vis:vis enum $name:ident $(<$($gen:tt),*>)? $body:tt
     ) => {
+        #[$crate::libs::declaration]
         #[derive(Debug, Clone, Copy, $crate::libs::serde::Serialize, $crate::libs::serde::Deserialize, PartialEq, Eq, Default)]
         #[serde(rename_all = "camelCase")]
         $(#[$meta])*
@@ -247,6 +252,7 @@ macro_rules! plist_enum_untagged {
         $(#[$meta:meta])*
         $vis:vis enum $name:ident $(<$($gen:tt),*>)? $body:tt
     ) => {
+        #[$crate::libs::declaration]
         #[derive(Debug, Clone, $crate::libs::serde::Serialize, $crate::libs::serde::Deserialize, PartialEq, Default)]
         #[serde(untagged)]
         $(#[$meta])*
@@ -261,6 +267,7 @@ macro_rules! plist_enum_repr {
         $(#[$meta:meta])*
         $vis:vis enum $name:ident $(<$($gen:tt),*>)? $body:tt
     ) => {
+        #[$crate::libs::declaration]
         #[derive(Debug, Clone, Copy, $crate::libs::serde_repr::Serialize_repr, $crate::libs::serde_repr::Deserialize_repr, PartialEq, Eq, Default, Hash)]
         $(#[$meta])*
         $vis enum $name $(<$($gen),*>)? $body

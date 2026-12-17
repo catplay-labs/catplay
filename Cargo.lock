@@ -651,6 +651,7 @@ dependencies = [
  "base64 0.23.1",
  "bitflags",
  "bytes",
+ "catplay_plist_macros",
  "hashbrown",
  "indexmap",
  "insta",
@@ -662,6 +663,14 @@ dependencies = [
  "serde_with",
  "thiserror 2.0.18",
  "time",
+]
+
+[[package]]
+name = "catplay_plist_macros"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn",
 ]
 
 [[package]]

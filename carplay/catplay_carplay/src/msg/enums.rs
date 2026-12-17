@@ -31,15 +31,15 @@ plist_enum_repr! {
 plist_enum! {
     pub enum ExtendedFeature {
         /// Specifies that the accessory supports enhanced Car UI requests (such as AC_BACK handling)
-        #[serde(rename = "enhancedRequestCarUI")]
+        #[plist(rename = "enhancedRequestCarUI")]
         EnhancedRequestCarUI,
-        #[serde(rename = "vocoderInfo")]
+        #[plist(rename = "vocoderInfo")]
         VocoderInfo,
         /// Specifies that the accessory supports accurate audio timestamps
-        #[serde(rename = "ProvidesHighAccuracyTimeStamps")]
+        #[plist(rename = "ProvidesHighAccuracyTimeStamps")]
         HighAccuracyTimeStamps,
 
-        #[serde(other)]
+        #[plist(other)]
         #[default]
         Invalid,
     }
@@ -51,7 +51,7 @@ plist_enum! {
         ViewAreas,
         CornerMasks,
         FocusTransfer,
-        #[serde(rename = "h.264Level5.1")]
+        #[plist(rename = "h.264Level5.1")]
         H264Level51,
         MainBuffered,
         AltScreen,
@@ -59,13 +59,13 @@ plist_enum! {
         Hevc,
         SessionManagement,
         LogTransfer,
-        #[serde(rename = "iAPChannel")]
+        #[plist(rename = "iAPChannel")]
         IApChannel,
 
         VehicleStateProtocol,
         VideoPlayback,
 
-        #[serde(other)]
+        #[plist(other)]
         #[default]
         Invalid,
     }
@@ -79,7 +79,7 @@ plist_enum! {
         MusicLists,
         JapanMaps,
 
-        #[serde(other)]
+        #[plist(other)]
         #[default]
         Invalid,
     }

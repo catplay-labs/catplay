@@ -13,28 +13,28 @@ plist_struct! {
             with = "u64_as_i64"
         )]
         pub stream_connection_id: u64,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
 
         #[serde(with = "downcast_enum_to_legacy_u64")]
         pub audio_format: AudioFormat,
         pub audio_latency_ms: u64,
         pub audio_loopback: Option<bool>,
-        #[serde(default)]
+        #[plist(default)]
         pub audio_type: AudioType,
         pub control_port: Option<u16>,
         pub data_port: Option<u16>,
 
-        #[serde(default)]
+        #[plist(default)]
         pub input: bool,
         pub spf: Option<u64>,
         pub vocoder_info: Option<VocoderInfo>,
 
         // Modern CarPlay
-        #[serde(rename = "supportsRTPPacketRedundancy")]
-        #[serde(default)]
+        #[plist(rename = "supportsRTPPacketRedundancy")]
+        #[plist(default)]
         pub supports_rtp_packet_redundancy: bool,
-        #[serde(default)]
+        #[plist(default)]
         pub supports_high_accuracy_timestamps: bool
     }
 }
@@ -47,25 +47,25 @@ plist_struct! {
         pub latency_max: u64,           // 88200
         pub sr: u32,
 
-        #[serde(default)]
+        #[plist(default)]
         pub audio_mode: String, // "default"
 
         pub control_port: u16,
         pub is_media: bool, // true
 
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType, // LegacyAudio (96)
 
         #[serde(rename = "streamConnectionID", with = "u64_as_i64", default)]
         pub stream_connection_id: u64, // default 0
 
-        #[serde(default)]
+        #[plist(default)]
         pub supports_dynamic_stream_id: bool,
 
-        #[serde(default)]
+        #[plist(default)]
         pub redundant_audio: u32, // default 0
 
-        #[serde(default)]
+        #[plist(default)]
         pub using_screen: bool, // default false
 
         #[serde(with = "downcast_enum_to_legacy_u64")]
@@ -101,7 +101,7 @@ plist_struct! {
             with = "u64_as_i64"
         )]
         pub stream_connection_id: u64,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
         pub latency_ms: Option<u64>,
         pub uuid: Option<String>
@@ -127,7 +127,7 @@ plist_struct! {
 plist_struct! {
     pub struct StreamDescriptionResponse {
         pub data_port: u16,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
         #[serde(
             rename = "streamConnectionID",
@@ -142,10 +142,10 @@ plist_struct! {
         pub timestamp_raw_ns: Option<u64>,
 
         // Modern CarPlay
-        #[serde(rename = "supportsRTPPacketRedundancy")]
-        #[serde(default)]
+        #[plist(rename = "supportsRTPPacketRedundancy")]
+        #[plist(default)]
         pub supports_rtp_packet_redundancy: bool,
-        #[serde(default)]
+        #[plist(default)]
         pub supports_high_accuracy_timestamps: bool,
     }
 }
@@ -153,7 +153,7 @@ plist_struct! {
 plist_struct! {
     pub struct StreamFeedback {
         pub sr: Option<f32>,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
         #[serde(
             rename = "streamConnectionID",

@@ -17,6 +17,7 @@ members = [
     "core/catplay_reflect",
     "core/catplay_lingo",
     "core/catplay_plist",
+    "core/catplay_plist_macros",
 
     "c2a/catplay_c2a",
     "c2a/catplay_cache",

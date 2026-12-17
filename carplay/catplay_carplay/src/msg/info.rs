@@ -9,14 +9,14 @@ use serde::Deserialize;
 plist_struct! {
     pub struct InfoMessage {
         pub qualifier: Option<Vec<String>>,
-        #[serde(rename = "altScreenURLs")]
+        #[plist(rename = "altScreenURLs")]
         pub alt_screen_urls: Option<Vec<String>>,
     }
 }
 
 plist_struct! {
     pub struct InfoMessageTxtAirPlayResponse {
-        #[serde(rename = "txtAirPlay")]
+        #[plist(rename = "txtAirPlay")]
         pub txt_airplay: PlistByteArray,
     }
 }
@@ -31,23 +31,23 @@ plist_struct! {
         pub audio_latencies: Vec<AudioLatency>,
         #[serde(rename = "bluetoothIDs", default)]
         pub bluetooth_ids: Vec<String>,
-        #[serde(rename = "deviceID")]
+        #[plist(rename = "deviceID")]
         pub device_id: String,
         pub displays: Vec<Display>,
-        #[serde(default)]
+        #[plist(default)]
         pub extended_features: Vec<ExtendedFeature>,
         pub features: AirPlayFeature,
-        #[serde(default)]
+        #[plist(default)]
         pub firmware_revision: String,
-        #[serde(default)]
+        #[plist(default)]
         pub hardware_revision: String,
-        #[serde(default)]
+        #[plist(default)]
         pub hid_devices: Vec<HidDevice>,
-        #[serde(default)]
+        #[plist(default)]
         pub hid_languages: Vec<String>,
-        #[serde(default)]
+        #[plist(default)]
         pub keep_alive_low_power: bool,
-        #[serde(default)]
+        #[plist(default)]
         pub keep_alive_send_stats_as_body: bool,
         #[serde(rename = "limitedUIElements", default)]
         pub limited_ui_elements: Vec<LimitedUIElement>,
@@ -60,16 +60,16 @@ plist_struct! {
         pub name: String,
         pub night_mode: Option<FlexBool>,
         pub oem_icon: Option<PlistByteArray>,
-        #[serde(default)]
+        #[plist(default)]
         pub oem_icons: Vec<OemIcon>,
         pub oem_icon_label: Option<String>,
-        #[serde(default)]
+        #[plist(default)]
         pub oem_icon_visible: FlexBool,
-        #[serde(rename = "OSInfo")]
+        #[plist(rename = "OSInfo")]
         pub os_info: Option<String>,
         /// 1.0
         pub protocol_version: Option<String>,
-        #[serde(default)]
+        #[plist(default)]
         pub right_hand_drive: FlexBool,
         /// SDK version
         pub source_version: String,
@@ -108,7 +108,7 @@ plist_struct! {
         pub audio_input_formats: Option<AudioFormat>,
         #[serde(default, with = "downcast_enum_to_legacy_u64::option")]
         pub audio_output_formats: Option<AudioFormat>,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         #[serde(deserialize_with = "deserialize_audio_stream_type")]
         pub stream_type: StreamType,
         /// Absent in v210.81
@@ -118,7 +118,7 @@ plist_struct! {
 
 plist_struct! {
     pub struct AudioLatency {
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         /// Absent in v210.81
         #[serde(default, deserialize_with = "deserialize_optional_audio_stream_type")]
         pub stream_type: Option<StreamType>,
@@ -134,9 +134,9 @@ plist_struct! {
 plist_struct! {
     pub struct Display {
         pub edid: Option<PlistByteArray>,
-        #[serde(default)]
+        #[plist(default)]
         pub features: DisplayFeature,
-        #[serde(rename = "maxFPS")]
+        #[plist(rename = "maxFPS")]
         pub max_fps: Option<u32>,
         pub height_pixels: u32,
         pub width_pixels: u32,
@@ -151,9 +151,9 @@ plist_struct! {
         /// For example "Instrument Cluster".
         pub properties: Option<Vec<String>>,
         /// Stream type used to drive this display (`AltScreen` for secondary displays).
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: Option<StreamType>,
-        #[serde(rename = "initialURL")]
+        #[plist(rename = "initialURL")]
         pub initial_url: Option<String>,
         pub zoom_factor: Option<f64>,
         /// Index into `view_areas` of the view area that is active when the session starts.
@@ -511,13 +511,13 @@ mod display_tests {
 
 plist_struct! {
     pub struct HidDevice {
-        #[serde(rename = "displayUUID")]
+        #[plist(rename = "displayUUID")]
         pub display_uuid: String,
         pub hid_country_code: Option<u16>,
         pub hid_descriptor: PlistByteArray,
-        #[serde(rename = "hidProductID")]
+        #[plist(rename = "hidProductID")]
         pub hid_product_id: Option<u32>,
-        #[serde(rename = "hidVendorID")]
+        #[plist(rename = "hidVendorID")]
         pub hid_vendor_id: Option<u16>,
         pub name: String,
         pub uuid: String,

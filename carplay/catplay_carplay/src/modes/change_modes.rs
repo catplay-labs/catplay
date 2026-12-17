@@ -4,14 +4,14 @@ use crate::modes::ModesChanged;
 
 plist_struct! {
     pub struct ChangeModes {
-        #[serde(default)]
+        #[plist(default)]
         pub app_states: Vec<AppState>,
-        #[serde(default)]
+        #[plist(default)]
         pub resources: Vec<Resource>,
-        #[serde(default)]
+        #[plist(default)]
         pub reason_str: String,
 
-        #[serde(default)]
+        #[plist(default)]
         pub initial_permanent_entity: Vec<InitialPermanentEntity>
     }
 }
@@ -21,7 +21,7 @@ plist_struct! {
         // Always 0 (no error)
         pub status: u8,
         // Snapshot of updated modes
-        #[serde(default)]
+        #[plist(default)]
         pub params: Option<ModesChanged>
     }
 }
@@ -79,7 +79,7 @@ impl ChangeModes {
 
 plist_struct! {
     pub struct AppState {
-        #[serde(rename = "appStateID")]
+        #[plist(rename = "appStateID")]
         pub app_state_id: AppStateEnum,
         pub state: Option<bool>,
         pub speech_mode: Option<SpeechMode>
@@ -106,7 +106,7 @@ impl AppState {
 
 plist_struct! {
     pub struct Resource {
-        #[serde(rename = "resourceID")]
+        #[plist(rename = "resourceID")]
         pub resource_id: ResourceID,
         pub transfer_type: ResourceTransferType,
 
@@ -251,7 +251,7 @@ plist_enum_repr! {
 plist_struct! {
     pub struct InitialPermanentEntity {
         pub permanent_entity: EntityEnum,
-        #[serde(rename = "resourceID")]
+        #[plist(rename = "resourceID")]
         pub resource_id: ResourceID,
         pub take_constraint: Option<ResourceConstraint>,
         pub borrow_constraint: Option<ResourceConstraint>,

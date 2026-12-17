@@ -3,7 +3,7 @@ use catplay_plist::plist_struct;
 
 plist_struct! {
     pub struct FeedbackPayload {
-        #[serde(default)]
+        #[plist(default)]
         pub streams: Vec<StreamFeedback>,
     }
 }
