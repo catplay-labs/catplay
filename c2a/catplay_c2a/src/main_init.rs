@@ -7,7 +7,7 @@ use tokio::signal;
 
 fn parse_config(path: String) -> Result<AppConfig, String> {
     let config_str: String = fs::read_to_string(path).map_err(|err| format!("Failed to read config file: {}", err))?;
-    let config: AppConfig = toml::from_str(&config_str).map_err(|err| format!("Failed to parse config file: {}", err))?;
+    let config: AppConfig = AppConfig::parse(&config_str).map_err(|err| format!("Failed to parse config file: {}", err))?;
     Ok(config)
 }
 
