@@ -2274,7 +2274,7 @@ dependencies = [
 [[package]]
 name = "openlife-md"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=cc078439566226b841a8053471a8bc801887ddcc#cc078439566226b841a8053471a8bc801887ddcc"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=f9adb254b75cbe87901c054631650f704a603506#f9adb254b75cbe87901c054631650f704a603506"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2288,7 +2288,7 @@ dependencies = [
 [[package]]
 name = "openlife-profiles"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=cc078439566226b841a8053471a8bc801887ddcc#cc078439566226b841a8053471a8bc801887ddcc"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=f9adb254b75cbe87901c054631650f704a603506#f9adb254b75cbe87901c054631650f704a603506"
 dependencies = [
  "openlife-md",
 ]
@@ -2296,13 +2296,15 @@ dependencies = [
 [[package]]
 name = "openlife-proto"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=cc078439566226b841a8053471a8bc801887ddcc#cc078439566226b841a8053471a8bc801887ddcc"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=f9adb254b75cbe87901c054631650f704a603506#f9adb254b75cbe87901c054631650f704a603506"
 dependencies = [
+ "aes",
  "base64 0.22.1",
  "md-5",
  "prost",
  "prost-build",
  "protoc-bin-vendored",
+ "rand 0.8.8",
  "rsa",
  "tokio",
  "tracing",
@@ -2311,7 +2313,7 @@ dependencies = [
 [[package]]
 name = "openlife-tcp"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=cc078439566226b841a8053471a8bc801887ddcc#cc078439566226b841a8053471a8bc801887ddcc"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=f9adb254b75cbe87901c054631650f704a603506#f9adb254b75cbe87901c054631650f704a603506"
 dependencies = [
  "openlife-proto",
  "tokio",
@@ -2321,7 +2323,7 @@ dependencies = [
 [[package]]
 name = "openlife-trace"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=cc078439566226b841a8053471a8bc801887ddcc#cc078439566226b841a8053471a8bc801887ddcc"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=f9adb254b75cbe87901c054631650f704a603506#f9adb254b75cbe87901c054631650f704a603506"
 dependencies = [
  "openlife-proto",
  "serde_json",
@@ -2331,7 +2333,7 @@ dependencies = [
 [[package]]
 name = "openlife-usb"
 version = "0.1.0"
-source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=cc078439566226b841a8053471a8bc801887ddcc#cc078439566226b841a8053471a8bc801887ddcc"
+source = "git+https://github.com/kuailezhiyuan/openlife-rs?rev=f9adb254b75cbe87901c054631650f704a603506#f9adb254b75cbe87901c054631650f704a603506"
 dependencies = [
  "anyhow",
  "libc 0.2.189",
@@ -2783,6 +2785,7 @@ version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
+ "libc 0.2.189",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
