@@ -8,6 +8,7 @@ IMAGE_FSTYPES = "erofs-zstd"
 # Keep the erofs-utils default window; the kernel must enable EROFS Zstd.
 IMAGE_EROFS_PCLUSTER = "65536"
 IMAGE_EROFS_COMPRESS_HINTS = "${IMAGE_EROFS_PCLUSTER} zstd,level=22 .*"
-IMAGE_EROFS_FEATURES = "all-fragments dedupe ztailpacking force-inode-compact"
+# Match the released image. Fragment sharing corrupted Web assets on this rootfs.
+IMAGE_EROFS_FEATURES = "force-inode-compact"
 # Like the official V851S image, retain EROFS and do not use UPX.
 # The business package enables persistent-state setup and p2l-app cold-boot autostart.

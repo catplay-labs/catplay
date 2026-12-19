@@ -6,6 +6,8 @@ invalid. Populate netdev perm_addr only from the validated EEPROMMACAddr,
 so system identity can distinguish factory hardware from those fallbacks.
 The existing HAL leaves EEPROMMACAddr zero when reading it fails.
 
+Upstream-Status: Inappropriate [LY2872 vendor driver integration]
+
 --- a/os_dep/linux/os_intfs.c
 +++ b/os_dep/linux/os_intfs.c
 @@ -2128,6 +2128,9 @@

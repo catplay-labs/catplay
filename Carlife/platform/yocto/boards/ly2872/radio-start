@@ -1,7 +1,25 @@
 #!/bin/sh
 # The device tree binds RTL8733BS to the native H5 serdev driver.
 set -eu
+# Follow CatPlay boot_radio.rs: finish SDIO enumeration before H5 resets
+# the Bluetooth side of the combo chip. Do not wait for an AP or a client.
+wifi_status=0
+if modprobe 8733bs; then
+    ticks=0
+    while [ ! -e /sys/class/net/wlan0/address ]; do
+        if [ "$ticks" -ge 200 ]; then
+            echo "radio: wlan0 missing after 10s, starting Bluetooth independently" >&2
+            wifi_status=1
+            break
+        fi
+        usleep 50000
+        ticks=$((ticks + 1))
+    done
+else
+    wifi_status=$?
+    echo "radio: modprobe 8733bs failed ($wifi_status), starting Bluetooth independently" >&2
+fi
 modprobe crc-ccitt
 modprobe btrtl
-modprobe hci_uart
-modprobe 8733bs
+modprobe hci_uart async_probe=1
+exit "$wifi_status"

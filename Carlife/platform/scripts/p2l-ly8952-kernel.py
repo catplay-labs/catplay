@@ -60,8 +60,7 @@ def verify_archive(archive, spec):
 
 def kernel_patches():
     return [p for directory in ("patches-linux-7.2.7", "patches-p2l-accessory", "patches-p2l-diagnostics", "patches-linux-ly8952")
-            for p in sorted((ROOT / "kernel" / directory).glob("*.patch"))
-            if not p.name.startswith("0001-btrtl-")]
+            for p in sorted((ROOT / "kernel" / directory).glob("*.patch"))]
 
 
 def sdio_patch(text):

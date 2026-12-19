@@ -5,6 +5,8 @@ The box exposes no external UART. Select p2lsram,mmio,0x3c000 plus
 keep_bootcon in the RAM-test DT to retain the last 4080 log bytes across
 a watchdog reset into FEL. Normal boot arguments do not select this console.
 
+Upstream-Status: Inappropriate [P2L retained SRAM diagnostics]
+
 --- a/drivers/tty/serial/Makefile
 +++ b/drivers/tty/serial/Makefile
 @@ -6,7 +6,7 @@

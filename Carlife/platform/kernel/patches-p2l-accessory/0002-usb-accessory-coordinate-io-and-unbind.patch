@@ -5,6 +5,8 @@ Wake blocked operations before unbind and wait for active read/write calls
 before freeing their requests. Update the HID input API for Linux 7.2 and
 provide private prototypes for the ConfigFS hooks.
 
+Upstream-Status: Inappropriate [P2L Android accessory integration]
+
 --- a/drivers/usb/gadget/function/f_accessory.c
 +++ b/drivers/usb/gadget/function/f_accessory.c
 @@ -29,6 +29,7 @@

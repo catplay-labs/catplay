@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a built LY2872 Yocto base or CarLife image into the checked RAM/NOR slots."""
+"""Export a built LY2872 Yocto base or CarLife SPL image into checked FIT/DRAM slots."""
 
 import argparse
 import hashlib
@@ -10,9 +10,31 @@ import shutil
 import struct
 import subprocess
 
+from p2l_fit import FIT_OFFSET, PERSIST, export_fit
+
 ROOT = Path(__file__).resolve().parents[1]
-CAPACITIES = {"zImage": 0x3E0000, "board.dtb": 0x10000, "rootfs.erofs": 0xA80000}
 INITRD_START = 0x43400000
+RAMOOPS_BASE = 0x43F80000
+DRAM_CAPACITIES = {
+    "zImage": 0x1000000,
+    "board.dtb": 0x10000,
+    "rootfs.erofs": RAMOOPS_BASE - INITRD_START,
+}
+FIT_CAPACITY = PERSIST - FIT_OFFSET
+RECOVERY_CAPACITY = 0xF80000  # 0x41000000 (KERNEL) - 0x40080000 (RAM_FIT)
+
+
+def check_erofs(path, kernel_config, capacity, label="rootfs"):
+    size = path.stat().st_size
+    if not 0 < size <= capacity:
+        raise ValueError(f"{label} exceeds its slot ({capacity:#x} bytes): {path}")
+    with path.open("rb") as image:
+        image.seek(1024)
+        if image.read(4) != struct.pack("<I", 0xE0F5E1E2):
+            raise ValueError(f"Not an EROFS image ({label}): {path}")
+    if size % 4096:
+        raise ValueError(f"EROFS image ({label}) must be 4096-byte aligned: {path}")
+    check_compression_support(path, kernel_config)
 
 
 def check_compression_support(rootfs, kernel_config):
@@ -37,12 +59,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rootfs", type=Path, required=True)
     parser.add_argument("--package-manifest", type=Path, required=True)
-    parser.add_argument("--kernel", type=Path, default=Path("/yocto/kernel-ly2872/linux"))
-    parser.add_argument("--output", type=Path, default=ROOT / "out/yocto-ly2872")
+    parser.add_argument("--kernel", type=Path, help="Yocto p2l-kernel deploy directory next to the image")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--recovery", type=Path, required=True, help="Matching p2l-recovery-image EROFS for SPL exports")
     parser.add_argument("--application-manifest", type=Path, help="Actual /usr/share/p2l/application-source.json extracted from this business rootfs")
     args = parser.parse_args()
+    if args.kernel is None:
+        args.kernel = args.rootfs.parent / "p2l-kernel"
+    chain = (args.kernel / "boot-chain").read_text().strip()
+    if chain != "spl":
+        parser.error("LY2872 export requires boot-chain=spl")
+    deploy = args.kernel.parent.resolve()
+    if (args.recovery.resolve().parent != deploy or args.rootfs.resolve().parent != deploy
+            or not args.recovery.name.startswith("p2l-recovery-image-ly2872")):
+        parser.error("Use production and p2l-recovery-image-ly2872 EROFS from the same SPL deploy directory")
+    if args.recovery.resolve() == args.rootfs.resolve():
+        parser.error("Recovery and production rootfs paths must be distinct")
+    check_erofs(args.recovery, args.kernel / "kernel.config", RECOVERY_CAPACITY, "recovery")
+    if args.output is None:
+        args.output = ROOT / "out" / "yocto-ly2872-spl"
     packages = {line.split()[0] for line in args.package_manifest.read_text().splitlines() if line.strip()}
-    required = {"dbus-1", "bluez5", "hostapd", "iw", "wireless-regdb-static", "busybox-udhcpd", "dropbear", "android-tools-adbd", "p2l-runtime", "p2l-board-stage", "p2l-usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web"}
+    required = {"dbus-1", "bluez5", "hostapd", "iw", "wireless-regdb-static", "busybox-udhcpd", "dropbear", "android-tools-adbd", "p2l-runtime", "firmware-rtl8733bs", "p2l-usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web"}
     missing = required - packages
     if missing:
         raise ValueError(f"Yocto image is missing required system packages: {sorted(missing)}")
@@ -61,35 +98,35 @@ def main():
         business = {"package": "catplay-p2l", "source_snapshot": snapshot}
     elif args.application_manifest is not None:
         raise ValueError("Application manifest supplied for an image without catplay-p2l")
-    if not 0 < args.rootfs.stat().st_size <= CAPACITIES["rootfs.erofs"]:
-        raise ValueError(f"Rootfs exceeds the upstream NOR slot: {args.rootfs}")
-    with args.rootfs.open("rb") as image:
-        image.seek(1024)
-        if image.read(4) != struct.pack("<I", 0xE0F5E1E2):
-            raise ValueError(f"Not an EROFS image: {args.rootfs}")
-    if args.rootfs.stat().st_size % 4096:
-        raise ValueError("The in-place initrd EROFS image must be 4096-byte aligned")
-    check_compression_support(args.rootfs, args.kernel / ".config")
-    subprocess.run(["python3", str(ROOT / "scripts/p2l-check.py"), "--kernel-config", str(args.kernel / ".config")], check=True)
+    check_erofs(args.rootfs, args.kernel / "kernel.config", DRAM_CAPACITIES["rootfs.erofs"], "rootfs")
+    subprocess.run(["python3", str(ROOT / "scripts/p2l-check.py"), "--kernel-config", str(args.kernel / "kernel.config")], check=True)
     args.output.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(args.kernel / "arch/arm/boot/zImage", args.output / "zImage")
-    shutil.copyfile(args.kernel / ".config", args.output / "kernel.config")
+    prior = args.output / "p2l-base-manifest.json"
+    if prior.exists() and json.loads(prior.read_text()).get("boot_chain") != "spl":
+        raise ValueError("Refusing to overwrite non-SPL artifacts in export directory")
+    shutil.copyfile(args.kernel / "zImage", args.output / "zImage")
+    shutil.copyfile(args.kernel / "kernel.config", args.output / "kernel.config")
     shutil.copyfile(args.rootfs, args.output / "rootfs.erofs")
     shutil.copyfile(args.package_manifest, args.output / "packages.manifest")
-    dtc = args.kernel / "scripts/dtc/dtc"
-    flat = subprocess.check_output([str(dtc), "-q", "-I", "dts", "-O", "dts", str(ROOT / "kernel/dts/board-ly2872-p2l.dts")], text=True)
+    dtc = "dtc"
+    flat = subprocess.check_output([str(dtc), "-q", "-I", "dtb", "-O", "dts", str(args.kernel / "board.dtb")], text=True)
     flat, count = re.subn(r"linux,initrd-end\s*=\s*<0x[0-9a-fA-F]+>;", f"linux,initrd-end = <0x{INITRD_START + args.rootfs.stat().st_size:x}>;", flat)
     if count != 1:
         raise ValueError(f"Expected one initrd-end in the board DT, found {count}")
     (args.output / "board.dts").write_text(flat)
     subprocess.run([str(dtc), "-q", "-I", "dts", "-O", "dtb", "-o", str(args.output / "board.dtb"), str(args.output / "board.dts")], check=True)
     manifest = {
+        "boot_chain": chain,
         "board": "LY2872 / V851S / 64 MiB / RTL8733BS",
         "build_system": "upstream CatPlay Yocto / c2a-musl",
         "business_application": business,
         "sources": json.loads((ROOT / "yocto/p2l-sources.lock.json").read_text()),
-        "kernel_source_inputs": json.loads((args.kernel / ".p2l-patched-source.json").read_text()),
-        "kernel_release": (args.kernel / "include/config/kernel.release").read_text().strip(),
+        "kernel_source_inputs": {
+            "recipe": "linux-sunxi",
+            "revision": (args.kernel / "linux-revision").read_text().strip(),
+            "dtb_sha256": hashlib.sha256((args.kernel / "board.dtb").read_bytes()).hexdigest(),
+        },
+        "kernel_release": (args.kernel / "kernel.release").read_text().strip(),
         "kernel_config_sha256": hashlib.sha256((args.output / "kernel.config").read_bytes()).hexdigest(),
         "package_manifest": {
             "file": "packages.manifest",
@@ -102,11 +139,15 @@ def main():
         "whole_nor_image": False,
         "device_written": False,
     }
-    for name, capacity in CAPACITIES.items():
+    for name, capacity in DRAM_CAPACITIES.items():
         path = args.output / name
         if not 0 < path.stat().st_size <= capacity:
-            raise ValueError(f"{path} exceeds its RAM/NOR slot ({capacity} bytes)")
+            raise ValueError(f"{path} exceeds its DRAM window ({capacity:#x} bytes)")
         manifest["images"][name] = {"bytes": path.stat().st_size, "capacity": capacity, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    boot = export_fit(args.kernel.parent, args.output, args.recovery)
+    if boot["fit_bytes"] > FIT_CAPACITY:
+        raise ValueError(f"fitImage ({boot['fit_bytes']} bytes) exceeds the {FIT_CAPACITY:#x}-byte unified NOR budget")
+    manifest["boot"] = boot
     (args.output / "p2l-base-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest["images"], indent=2))
 

@@ -2,7 +2,8 @@
 # Run inside the Linux Yocto container. Source preparation uses host gh.
 set -euo pipefail
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-FIRMWARE=${P2L_FIRMWARE_DIR:-$ROOT/build/src/catplay-firmware}
+revision=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["firmware"]["revision"])' "$ROOT/yocto/p2l-sources.lock.json")
+FIRMWARE=$ROOT/build/src/catplay-firmware-$revision
 # Both images include system-web, which is part of this fork.
 CATPLAY_SOURCE=${P2L_CATPLAY_SOURCE:-$(cd "$ROOT/../.." && pwd)}
 if [ ! -f "$CATPLAY_SOURCE/Carlife/system-web/Cargo.toml" ]; then
@@ -13,7 +14,10 @@ BUNDLE_DIR=$ROOT/build/source-bundles
 MACHINE_NAME=${P2L_MACHINE:-ly2872}
 case "$MACHINE_NAME" in ly2872|ly8952) ;; *) echo "Unknown P2L_MACHINE: $MACHINE_NAME" >&2; exit 2 ;; esac
 BUILD_ROOT=${P2L_YOCTO_OUTPUT:-/yocto}
-BUILD_DIR=$BUILD_ROOT/$MACHINE_NAME
+case "$MACHINE_NAME" in
+    ly2872) BUILD_DIR=$BUILD_ROOT/ly2872-spl ;;
+    ly8952) BUILD_DIR=$BUILD_ROOT/ly8952 ;;
+esac
 mkdir -p "$BUILD_DIR/conf" "$BUILD_ROOT/downloads" "$BUILD_ROOT/source-manifests"
 # Upstream parses all CatPlay recipes even when the application is not selected.
 bundle=$BUNDLE_DIR/catplay.tar.gz
@@ -21,6 +25,10 @@ APPLICATION_BUNDLE_DIR=$BUNDLE_DIR/application
 APPLICATION_SOURCE=${P2L_APPLICATION_SOURCE:-$CATPLAY_SOURCE}
 IMAGE_NAME=${P2L_IMAGE:-p2l-base-image}
 case "$IMAGE_NAME" in p2l-base-image|p2l-carlife-image|p2l-carlife-lzma-image|p2l-carlife-zstd-image) ;; *) echo "Unknown P2L_IMAGE: $IMAGE_NAME" >&2; exit 2 ;; esac
+targets=("$IMAGE_NAME")
+if [ "$MACHINE_NAME" = ly2872 ]; then
+    targets+=(p2l-recovery-image)
+fi
 # Application images record the Git revision and a fingerprint of the working tree.
 source_mode=--archive-root
 if [ -e "$CATPLAY_SOURCE/.git" ]; then source_mode=--git-root; fi
@@ -45,9 +53,9 @@ BBLAYERS = " \\
  $FIRMWARE/meta-openembedded/meta-multimedia \\
  $FIRMWARE/meta-openembedded/meta-filesystems \\
  $FIRMWARE/meta-openembedded/meta-initramfs \\
- $FIRMWARE/meta-clang $FIRMWARE/meta-freescale \\
+ $FIRMWARE/meta-clang \\
  $FIRMWARE/meta-carplay $FIRMWARE/meta-catplay \\
- $FIRMWARE/meta-carlinkit $FIRMWARE/meta-sunxi \\
+ $FIRMWARE/meta-sunxi \\
  $ROOT/yocto/meta-p2l "
 EOF
 cat > "$BUILD_DIR/conf/local.conf" <<EOF
@@ -60,7 +68,6 @@ P2L_CATPLAY_BUNDLE_DIR = "$BUNDLE_DIR"
 P2L_APPLICATION_BUNDLE_DIR = "$APPLICATION_BUNDLE_DIR"
 DISTRO = "c2a-musl"
 P2L_STAGE_DIR = "$ROOT/build/yocto-stage/$MACHINE_NAME"
-P2L_KERNEL_RELEASE = "7.2.7-v851s-p5"
 DL_DIR = "$BUILD_ROOT/downloads"
 P2L_CARGO_CACHE_DIR = "${P2L_CARGO_CACHE_DIR:-$BUILD_ROOT/cargo-cache}"
 SSTATE_DIR = "$BUILD_ROOT/sstate-cache"
@@ -94,10 +101,10 @@ case "${1:-build}" in
 
     source-plan)
         rm -f "$BUILD_ROOT/source-manifests/"*.json
-        exec bitbake --runall=p2l_source_manifest "$IMAGE_NAME"
+        exec bitbake --runall=p2l_source_manifest "${targets[@]}"
         ;;
-    fetch) exec bitbake --runall=fetch "$IMAGE_NAME" ;;
-    build) exec bitbake "$IMAGE_NAME" ;;
+    fetch) exec bitbake --runall=fetch "${targets[@]}" ;;
+    build) exec bitbake "${targets[@]}" ;;
     env) shift; exec bitbake -e "$@" ;;
     *) echo "usage: $0 configure|parse|source-plan|fetch|build|env [recipe]" >&2; exit 2 ;;
 esac

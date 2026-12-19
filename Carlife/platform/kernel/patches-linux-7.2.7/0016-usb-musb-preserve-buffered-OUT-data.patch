@@ -6,6 +6,8 @@ host has already received its ACK. Flushing it when the next request is
 queued loses stream data and stalls FunctionFS/ADB payload reads. Process
 the buffered packet through rxstate instead.
 
+Upstream-Status: Pending
+
 --- a/drivers/usb/musb/musb_gadget.c
 +++ b/drivers/usb/musb/musb_gadget.c
 @@ -1162,18 +1162,14 @@

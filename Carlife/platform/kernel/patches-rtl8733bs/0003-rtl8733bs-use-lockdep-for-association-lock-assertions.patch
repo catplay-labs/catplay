@@ -8,6 +8,8 @@ assertion, which checks the held lock when lockdep is enabled and respects
 the kernel's diagnostic configuration otherwise. Leave locking and list
 operations unchanged.
 
+Upstream-Status: Inappropriate [LY2872 vendor driver integration]
+
 --- a/core/rtw_sta_mgt.c
 +++ b/core/rtw_sta_mgt.c
 @@ -1149,7 +1149,7 @@

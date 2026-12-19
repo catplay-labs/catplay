@@ -4,6 +4,8 @@ Subject: [PATCH] spi: add built-in LY2872 board status LED driver
 The implementation and portable wire encoder are maintained in
 Carlife/platform/kernel/ly2872-led and copied alongside this build hook.
 
+Upstream-Status: Inappropriate [LY2872 board status protocol]
+
 --- a/drivers/spi/Makefile
 +++ b/drivers/spi/Makefile
 @@ -2,6 +2,7 @@
