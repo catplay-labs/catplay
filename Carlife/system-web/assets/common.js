@@ -198,18 +198,6 @@
     });
   }
   for (const button of doc.querySelectorAll('[data-system-action]')) button.addEventListener('click', () => systemAction(button.dataset.systemAction));
-  if (byId('name-form')) {
-    byId('device-name').addEventListener('input', () => { byId('device-name').dataset.edited = '1'; byId('device-name').setCustomValidity(''); });
-    byId('name-form').addEventListener('submit', async event => {
-      event.preventDefault(); if (systemBusy || !systemOnline) return;
-      const name = byId('device-name').value;
-      if (!validName(name)) { byId('device-name').setCustomValidity('请输入 1–32 个可打印 ASCII 字符，不能全为空格。'); byId('device-name').reportValidity(); return; }
-      systemBusy = true; gates(); notice('正在保存设备名称…', 'warn');
-      try { const result = await request('/system/api/name', {name}); renderIdentity(result.data); notice('名称已保存，下次启动设备时生效。当前 Wi-Fi 和蓝牙名称保持到本次运行结束。'); }
-      catch (error) { failure('保存名称失败', error); }
-      finally { systemBusy = false; gates(); }
-    });
-  }
   if (byId('wifi-form')) {
     const input = byId('wifi-password'), confirm = byId('wifi-confirm');
     for (const field of [input, confirm]) field.addEventListener('input', () => {
@@ -235,6 +223,18 @@
         input.value = confirm.value = '';
         notice('热点密码已保存。下次启动设备后，请用新密码重新连接 Wi-Fi。');
       } catch (error) { failure('保存热点密码失败', error); }
+      finally { systemBusy = false; gates(); }
+    });
+  }
+  if (byId('name-form')) {
+    byId('device-name').addEventListener('input', () => { byId('device-name').dataset.edited = '1'; byId('device-name').setCustomValidity(''); });
+    byId('name-form').addEventListener('submit', async event => {
+      event.preventDefault(); if (systemBusy || !systemOnline) return;
+      const name = byId('device-name').value;
+      if (!validName(name)) { byId('device-name').setCustomValidity('请输入 1–32 个可打印 ASCII 字符，不能全为空格。'); byId('device-name').reportValidity(); return; }
+      systemBusy = true; gates(); notice('正在保存设备名称…', 'warn');
+      try { const result = await request('/system/api/name', {name}); renderIdentity(result.data); notice('名称已保存，下次启动设备时生效。当前 Wi-Fi 和蓝牙名称保持到本次运行结束。'); }
+      catch (error) { failure('保存名称失败', error); }
       finally { systemBusy = false; gates(); }
     });
   }
