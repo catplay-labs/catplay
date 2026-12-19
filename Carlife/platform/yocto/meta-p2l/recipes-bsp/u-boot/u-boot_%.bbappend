@@ -18,7 +18,7 @@ do_compile:ly2872() {
         for opt in SUNXI_DRAM_TYPE_DDR2=y DRAM_CLK=528 SUNXI_MINIMUM_DRAM_MB=64 \
             SUNXI_DRAM_MAX_SIZE=0x04000000 TEXT_BASE=0x42000000 \
             SUNXI_FEL_RECOVERY=y SPL_FIT_HASH_VERIFY=y SPL_OS_BOOT=y \
-            SPL_SPI_SUNXI=y SPL_SUNXI_LY2872_NOR=y SYS_SPI_U_BOOT_OFFS=0x80000; do
+            SPL_SPI_SUNXI=y SPL_SUNXI_LY2872_NOR=y SPL_SUNXI_DCACHE=y SYS_SPI_U_BOOT_OFFS=0x80000; do
             grep -Fxq "CONFIG_$opt" "$out/.config" || bbfatal "LY2872 $mode requires CONFIG_$opt"
         done
         if [ "$mode" = fel ]; then
