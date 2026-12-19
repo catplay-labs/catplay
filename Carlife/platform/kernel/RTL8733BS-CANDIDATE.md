@@ -1,5 +1,7 @@
 # RTL8733BS v5.15.17-113 offline candidate
 
+> Historical Linux 7.2 driver comparison. The commands and patch paths below refer to the old build. For the current upstream Yocto recipes see the [LY2872 build instructions](../README.md).
+
 This candidate is isolated from the installed box and the delivered Yocto/NOR artifacts. No device access, driver load, service restart, kernel rebuild, commit, push or PR was performed. Hardware acceptance remains with the parent session. The worktree baseline is `4061aef83222ecd1d71427f6e85d8eca43ec0686`.
 
 This baseline excludes the parent's later `MD_INFO sdk_int=0` application identity fix and its regression test. The parent will integrate that application change separately; this candidate does not change `Carlife/app/src/carlife.rs` or its tests.

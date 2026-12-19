@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "yocto/meta-p2l/recipes-bsp/p2l-runtime/files"
 COMMANDS = ("sh", "busybox", "adbd", "dbus-daemon", "dbus-uuidgen", "hostapd",
             "dropbear", "dropbearkey", "udhcpd", "usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web", "modprobe", "mount",
-            "umount", "mountpoint", "devmem", "setsid", "ip", "iw")
+            "umount", "mountpoint", "devmem", "setsid", "ip", "iw", "usleep", "bluetoothctl")
 
 
 def sha256(path):
@@ -123,7 +123,13 @@ class BuiltImageTests(unittest.TestCase):
     def test_02_packaged_runtime_matches_reviewed_sources(self):
         files = {"p2l-init": "/sbin/p2l-init", "usb.sh": "/usr/lib/p2l/usb.sh"}
         files.update({name: "/usr/sbin/" + name for name in
-                      ("p2l-persist-init", "p2l-adb", "p2l-usb-console", "p2l-boot-ready", "p2l-service")})
+                      ("p2l-persist-init", "p2l-adb", "p2l-usb-console", "p2l-service")})
+        chain = self.manifest["boot_chain"]
+        self.assertEqual(chain, "spl")
+        files["p2l-boot-ready-spl"] = "/usr/sbin/p2l-boot-ready"
+        self.assertTrue(self.target("/usr/sbin/p2l-reboot-fel").is_file())
+        self.assertFalse(self.target("/sbin/u5a-init").exists())
+        self.report["boot_chain"] = chain
         for source, target in files.items():
             with self.subTest(file=source):
                 self.assertEqual(self.target(target).read_bytes(), (RUNTIME / source).read_bytes())
@@ -141,6 +147,9 @@ class BuiltImageTests(unittest.TestCase):
 
     def test_03_real_arm_daemons_and_dynamic_dependency_closure(self):
         commands = self.commands()
+        if self.manifest["boot_chain"] == "spl":
+            commands["p2l-reboot-fel"] = self.target("/usr/sbin/p2l-reboot-fel")
+            self.assertTrue(commands["p2l-reboot-fel"].stat().st_mode & 0o111)
         queue = list(commands.values())
         checked = {}
         while queue:
@@ -173,8 +182,8 @@ class BuiltImageTests(unittest.TestCase):
             path = self.target("/lib/firmware/" + name)
             self.assertGreater(path.stat().st_size, 0, str(path))
         expected = {
-            "rtl8723fs_fw.bin": (48972, "89abdf9b22fbd25ff47be05fb0e7f96e129ea3d6c104e0e4a32ebf5c6fe7b19e"),
-            "rtl8723fs_config.bin": (41, "dec80607c1bb6cbbcf59e085997bfc32fe6aa3dd3919c95b827778254805a37f"),
+            "rtl8723fs_fw.bin": (46156, "69e8fb60844099be0bd1c65047f18b920db089423d0bae1281cd0312c6b01667"),
+            "rtl8723fs_config.bin": (33, "efa8915db59c5bc30aaa23e1f264656bbf425fcaf091db0954c27752a1d8f7a0"),
         }
         firmware = {}
         for name, (size, digest) in expected.items():
@@ -208,7 +217,7 @@ class BuiltImageTests(unittest.TestCase):
         self.assertEqual(sha256(inventory), self.manifest["package_manifest"]["sha256"])
         packages = {line.split()[0] for line in inventory.read_text().splitlines()}
         self.assertTrue({"dbus-1", "bluez5", "hostapd", "iw", "wireless-regdb-static", "busybox-udhcpd", "dropbear",
-                         "android-tools-adbd", "p2l-runtime", "p2l-board-stage", "p2l-usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web"} <= packages)
+                         "android-tools-adbd", "p2l-runtime", "firmware-rtl8733bs", "p2l-usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web"} <= packages)
         self.assertFalse({"catplay", "lycarplay"} & packages)
         self.assertEqual(self.target("/etc/p2l/business").is_file(), "catplay-p2l" in packages)
         if "catplay-p2l" in packages:
@@ -249,11 +258,27 @@ class BuiltImageTests(unittest.TestCase):
         self.assertEqual(start, 0x43400000)
         self.assertEqual(end - start, (self.artifacts / "rootfs.erofs").stat().st_size)
         self.assertLessEqual(end, addr)
-        self.assertIn("root=/dev/initrd rootfstype=erofs ro init=/sbin/u5a-init",
+        self.assertEqual(self.manifest["boot"]["fit_capacity"], 0xE80000)
+        self.assertLessEqual(self.manifest["boot"]["fit_bytes"], self.manifest["boot"]["fit_capacity"])
+        self.assertIn("root=/dev/initrd rootfstype=erofs ro init=/sbin/p2l-init",
                       chosen["bootargs"].rstrip(b"\0").decode())
         self.report["package_count"] = len(packages)
         self.report["initrd_window"] = {"start": hex(start), "end": hex(end)}
         self.report["images"] = self.manifest["images"]
+
+    def test_06_reboot_mode_matches_boot_chain(self):
+        dtb = (self.artifacts / "board.dtb").read_bytes()
+        mode = fdt_properties(dtb, "/soc/rtc@7090000/reboot-mode")
+        self.assertEqual(mode["status"], b"okay\0")
+        self.assertEqual(mode["compatible"], b"syscon-reboot-mode\0")
+        for name, value in (("offset", 0x108), ("mask", 0xffffffff),
+                            ("mode-normal", 1), ("mode-usb", 0x5aa5a55a)):
+            self.assertEqual(mode[name], struct.pack(">I", value), name)
+        config = (self.artifacts / "kernel.config").read_text().splitlines()
+        for option in ("MFD_SYSCON", "POWER_RESET", "REBOOT_MODE", "SYSCON_REBOOT_MODE"):
+            self.assertIn(f"CONFIG_{option}=y", config)
+        self.assertIn("# CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED is not set", config)
+        self.assertNotIn("CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y", config)
 
 
 def main():

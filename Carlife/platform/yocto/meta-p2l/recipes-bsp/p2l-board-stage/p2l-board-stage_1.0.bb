@@ -2,7 +2,7 @@ SUMMARY = "Machine-specific external kernel modules, native firmware and radio i
 # Native firmware licensing is supplied with the private staging inventory.
 LICENSE = "CLOSED"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
-COMPATIBLE_MACHINE = "(ly2872|ly8952)"
+COMPATIBLE_MACHINE = "^ly8952$"
 # These externally built artifacts are installed only for the selected machine.
 # Avoid local-file SRC_URI entries: Wrynose requires those files during parsing,
 # but LY8952 intentionally has configuration only until its native payload exists.

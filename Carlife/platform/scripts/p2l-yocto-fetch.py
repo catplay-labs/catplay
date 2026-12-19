@@ -8,7 +8,6 @@ import logging
 from pathlib import Path
 import subprocess
 import tempfile
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,30 +45,10 @@ def main():
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
     lock = json.loads((ROOT / "yocto/p2l-sources.lock.json").read_text())
-    firmware = ROOT / "build/src/catplay-firmware"
+    firmware = ROOT / "build/src" / ("catplay-firmware-" + lock["firmware"]["revision"])
     prepare(lock["firmware"], firmware, args.verify_only)
     for spec in lock["layers"]:
         prepare(spec, firmware / spec["name"], args.verify_only)
-    prepare(lock["catplay"], ROOT / "build/src/catplay-upstream", args.verify_only)
-    for spec in lock["external"]:
-        path = ROOT / spec["path"]
-        if not path.exists():
-            if args.verify_only:
-                raise FileNotFoundError(path)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            partial = path.with_suffix(path.suffix + ".part")
-            with partial.open("wb") as output:
-                if "github_repository" in spec:
-                    subprocess.run(["gh", "api", f"repos/{spec['github_repository']}/tarball/{spec['revision']}"], stdout=output, check=True)
-                else:
-                    with urllib.request.urlopen(spec["url"], timeout=120) as response:
-                        while chunk := response.read(1024 * 1024):
-                            output.write(chunk)
-            if hashlib.sha256(partial.read_bytes()).hexdigest() != spec["sha256"]:
-                raise ValueError(f"Downloaded archive checksum mismatch: {partial}")
-            partial.replace(path)
-        if hashlib.sha256(path.read_bytes()).hexdigest() != spec["sha256"]:
-            raise ValueError(f"External kernel/driver archive checksum mismatch: {path}")
 
 
 if __name__ == "__main__":

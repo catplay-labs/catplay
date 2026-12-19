@@ -7,6 +7,8 @@ Route pre-configuration AOA negotiation through ConfigFS and propagate
 accessory disconnects. Keep this target's driver built in. Avoid modifying
 the const setup packet, bound protocol replies, and release instance storage.
 
+Upstream-Status: Inappropriate [P2L Android accessory integration]
+
 --- /dev/null
 +++ b/drivers/usb/gadget/function/f_accessory.c
 @@ -0,0 +1,1574 @@

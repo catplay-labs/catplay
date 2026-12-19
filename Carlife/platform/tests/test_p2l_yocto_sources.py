@@ -25,6 +25,18 @@ class GithubSourceTests(unittest.TestCase):
         self.assertEqual(PREFETCH.github_source({"url": uri, "host": "github.com"}), uri.split(";", 1)[0])
         self.assertIsNone(PREFETCH.github_source({"url": "https://example.org/source.tar.gz", "host": "example.org"}))
 
+    def test_gitsm_parses_submodules_and_rejects_non_github(self):
+        modules = PREFETCH.parse_gitmodules('[submodule "pkcs11-json"]\n\tpath = subprojects/pkcs11-json\n\turl = https://github.com/p11-glue/pkcs11-json.git\n')
+        self.assertEqual(modules, {"pkcs11-json": {"path": "subprojects/pkcs11-json", "url": "https://github.com/p11-glue/pkcs11-json.git"}})
+        self.assertEqual(PREFETCH.github_source({"url": "gitsm://github.com/p11-glue/p11-kit;branch=master", "host": "github.com"}),
+                         "gitsm://github.com/p11-glue/p11-kit")
+
+    def test_container_has_never_skips_gitsm_without_submodule_check(self):
+        self.assertFalse(PREFETCH.container_has(
+            {"url": "gitsm://github.com/p11-glue/p11-kit", "clonedir": "/yocto/downloads/git2/x", "revision": "abc"},
+            "unused-container",
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

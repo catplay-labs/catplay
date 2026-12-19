@@ -24,6 +24,10 @@ def require_config(path, required):
 
 def check_kernel(path):
     require_config(path, {
+        "CONFIG_KERNEL_GZIP": "y", "CONFIG_THUMB2_KERNEL": "y",
+        "CONFIG_NVMEM_SUNXI_SID": "y", "CONFIG_NVMEM_SYSFS": "y",
+        "CONFIG_PSTORE_RAM": "y", "CONFIG_PSTORE_CONSOLE": "y",
+        "CONFIG_SPI_LY2872_LED": "y", "CONFIG_BT_HCIUART_3WIRE": "y",
         "CONFIG_USB_CONFIGFS": "y", "CONFIG_USB_CONFIGFS_F_FS": "y",
         "CONFIG_USB_F_FS": "y", "CONFIG_USB_FUNCTIONFS": "m",
         "CONFIG_USB_CONFIGFS_ACM": "y", "CONFIG_USB_F_ACM": "y",

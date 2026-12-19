@@ -12,7 +12,7 @@ import stat
 import subprocess
 import tempfile
 
-CAPACITY = 0xA80000
+CAPACITY = 0xB80000
 MKFS_OPTIONS = ["-T", "1302044400", "-z", "lz4hc,12", "-C131072", "-Ededupe,fragments,force-inode-compact"]
 
 

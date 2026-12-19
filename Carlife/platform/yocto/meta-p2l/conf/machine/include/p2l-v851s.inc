@@ -3,14 +3,11 @@ DEFAULTTUNE = "cortexa7thf-neon-vfpv4"
 require conf/machine/include/arm/armv7a/tune-cortexa7.inc
 DISTRO = "c2a-musl"
 MACHINE_FEATURES += "wifi bluetooth"
-PREFERRED_PROVIDER_virtual/kernel = "linux-dummy"
 KERNEL_IMAGETYPE = "zImage"
 CATPLAY_DEBUG_BUILD ?= "0"
 # Preserve the Cortex-A7 tune's armv7ve override (Rust needs +v7/+thumb2).
 MACHINEOVERRIDES =. "p2l:v851s:"
-MACHINE_FIRMWARE = "p2l-runtime p2l-board-stage"
 SERIAL_CONSOLES = ""
-P2L_KERNEL_RELEASE ?= "7.2.7-v851s-p5"
 P2L_STAGE_DIR ??= ""
 # The inherited Clang/LLVM runtime provides libgcc. The upstream armv7ve
 # provider override does not match this Cortex-A7 tune's armv7a override.

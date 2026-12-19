@@ -1,0 +1,47 @@
+/dts-v1/;
+
+/ {
+    description = "LY2872 Linux";
+    #address-cells = <1>;
+    images {
+        kernel {
+            description = "Linux zImage";
+            data = /incbin/("zImage");
+            type = "kernel";
+            arch = "arm";
+            os = "linux";
+            compression = "none";
+            load = <0x41000000>;
+            entry = <0x41000000>;
+            hash-1 { algo = "crc32"; };
+        };
+        fdt {
+            description = "LY2872 device tree";
+            data = /incbin/("board.dtb");
+            type = "flat_dt";
+            arch = "arm";
+            compression = "none";
+            load = <0x43000000>;
+            hash-1 { algo = "crc32"; };
+        };
+        rootfs {
+            description = "EROFS initrd";
+            data = /incbin/("rootfs.erofs");
+            type = "ramdisk";
+            arch = "arm";
+            compression = "none";
+            /* No os here. SPL must retain the kernel's own FDT. */
+            load = <0x43400000>;
+            hash-1 { algo = "crc32"; };
+        };
+    };
+    configurations {
+        default = "ly2872";
+        ly2872 {
+            description = "LY2872";
+            kernel = "kernel";
+            fdt = "fdt";
+            loadables = "rootfs";
+        };
+    };
+};

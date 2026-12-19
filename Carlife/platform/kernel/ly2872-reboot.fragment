@@ -1,0 +1,6 @@
+CONFIG_MFD_SYSCON=y
+CONFIG_POWER_RESET=y
+CONFIG_REBOOT_MODE=y
+CONFIG_SYSCON_REBOOT_MODE=y
+# Leave the SPL boot watchdog unpinged until userspace binds USB and disarms it.
+# CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED is not set

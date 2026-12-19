@@ -1,0 +1,308 @@
+Subject: [PATCH] sunxi: boot LY2872 Linux via the SPI NOR SPL reader
+
+Upstream-Status: Inappropriate [LY2872 board wiring and NOR layout]
+
+Based on U-Boot 3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7 with the
+CatPlay v851s patch series (including 0017, 0039, 0042 and 0075).
+Reuse the sunxi SPI0 reader, simple FIT image loader, hash checks from
+0043 and the FEL failure hooks from 0036. Use the LY2872 reset and RXD
+access sequence (V851S xfel register settings, Jianjun Jiang, MIT). Keep the 60-byte bursts
+xfel register settings, Jianjun Jiang, MIT). Keep the 60-byte bursts
+and 24-bit READ command of the upstream NOR driver.
+
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -351,6 +351,7 @@
+ # TODO: try out A80's 8GiB DRAM space
+ config SUNXI_DRAM_MAX_SIZE
+ 	hex
++	default 0x04000000 if SPL_SUNXI_LY2872_NOR
+ 	default 0x08000000 if MACH_SUN8I_V851S
+ 	default 0x100000000 if MACH_SUN50I_H616 || MACH_SUN50I_A133 || MACH_SUN55I_A523
+ 	default 0xC0000000 if MACH_SUN50I || MACH_SUN50I_H5 || MACH_SUN50I_H6
+@@ -1316,6 +1317,18 @@
+ 	  sunxi SPI Flash. It uses the same method as the boot ROM, so does
+ 	  not need any extra configuration.
+ 
++config SPL_SUNXI_LY2872_NOR
++	bool "Boot the LY2872 Linux FIT from SPI0 NOR"
++	depends on MACH_SUN8I_V851S && SPL_SPI_SUNXI && SUNXI_FEL_RECOVERY
++	depends on SPL_OS_BOOT && !SPL_OS_BOOT_ARGS && SPL_LOAD_FIT
++	depends on SPL_FIT_HASH_VERIFY && SPL_CRC32 && !SPL_SPI_LOAD
++	depends on !SPL_GZIP && !SPL_LZMA && SPL_OF_LIBFDT_ASSUME_MASK = 0
++	depends on SYS_SPI_U_BOOT_OFFS = 0x80000
++	help
++	  Use the sunxi SPI NOR reader and simple FIT loader for a single
++	  Linux configuration with an external kernel, FDT and EROFS loadable.
++	  The final 1 MiB of the 16 MiB device belongs to persistent storage.
++
+ config SPL_SUNXI_SPI_NAND
+ 	bool "Load U-Boot from SPI NAND with the sunxi SPL SPI0 controller"
+ 	depends on SPL && SUNXI_GEN_NCAT2 && !SPL_SPI_SUNXI && !SPL_DM_SPI
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -249,8 +249,17 @@
+ 
+ static struct boot_file_head * get_spl_header(uint8_t req_version)
+ {
+-	struct boot_file_head *spl = (void *)(ulong)SPL_ADDR;
+-	uint8_t spl_header_version = spl->spl_signature[3];
++	ulong spl_addr = SPL_ADDR;
++	struct boot_file_head *spl;
++	uint8_t spl_header_version;
++
++#ifdef CONFIG_SPL_TEXT_BASE
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR) &&
++	    CONFIG_SPL_TEXT_BASE == 0x28060)
++		spl_addr = 0x28000;
++#endif
++	spl = (void *)spl_addr;
++	spl_header_version = spl->spl_signature[3];
+ 
+ 	/* Is there really the SPL header (still) there? */
+ 	if (memcmp(spl->spl_signature, SPL_SIGNATURE, 3) != 0)
+@@ -281,8 +290,10 @@
+ 	struct boot_file_head *spl = get_spl_header(SPL_DRAM_HEADER_VERSION);
+ 
+ 	if (spl == INVALID_SPL_HEADER)
+-		gd->ram_size = get_ram_size((long *)PHYS_SDRAM_0,
+-					    PHYS_SDRAM_0_SIZE);
++		gd->ram_size = get_ram_size(
++			(long *)PHYS_SDRAM_0,
++			IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR) ?
++			CONFIG_SUNXI_DRAM_MAX_SIZE : PHYS_SDRAM_0_SIZE);
+ 	else
+ 		gd->ram_size = (phys_addr_t)spl->dram_size << 20;
+ 
+diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_sunxi.c
+--- a/arch/arm/mach-sunxi/spl_spi_sunxi.c
++++ b/arch/arm/mach-sunxi/spl_spi_sunxi.c
+@@ -18,6 +18,7 @@
+ #include <cpu_func.h>
+ #include <linux/bitops.h>
+ #include <linux/delay.h>
++#include <linux/iopoll.h>
+ #include <linux/libfdt.h>
+ #include <linux/mtd/spinand_spl.h>
+ #include <time.h>
+@@ -70,7 +71,8 @@
+ }
+ #endif
+ 
+-#if defined(CONFIG_SPL_OS_BOOT) && !defined(CONFIG_SPL_SUNXI_SPI_NAND)
++#if defined(CONFIG_SPL_OS_BOOT) && !defined(CONFIG_SPL_SUNXI_SPI_NAND) && \
++	!defined(CONFIG_SPL_SUNXI_LY2872_NOR)
+ #error CONFIG_SPL_OS_BOOT is not supported yet
+ #endif
+ 
+@@ -370,6 +372,35 @@
+ 		 IS_ENABLED(CONFIG_MACH_SUN8I_R528))
+ 		pin_function = SUNIV_GPC_SPI0;
+ 
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR)) {
++		u32 val, reset = SUN6I_FCR_RF_RST | SUN6I_FCR_TF_RST;
++
++		/* Reset the ROM's DMA state before reusing SPI0 for PIO. */
++		clrbits_le32(CCM_H6_SPI_BGR_REG, BIT(16) | BIT(0));
++		clrbits_le32(CCM_SPI0_CLK, BIT(31));
++		udelay(10);
++		pin_function = SUN50I_GPC_SPI0;
++		spi0_pinmux_setup(pin_function);
++		sunxi_gpio_set_cfgpin(SUNXI_GPC(4), pin_function);
++		sunxi_gpio_set_cfgpin(SUNXI_GPC(5), pin_function);
++		setbits_le32(CCM_H6_SPI_BGR_REG, BIT(16));
++		writel(BIT(31) | BIT(24) | 5, CCM_SPI0_CLK); /* PERIPH0 / 6 */
++		setbits_le32(CCM_H6_SPI_BGR_REG, BIT(0));
++		writel(SUN6I_CTL_SRST | SUN6I_CTL_TP | SUN6I_CTL_MASTER |
++		       SUN6I_CTL_ENABLE, base + SUN6I_SPI0_GCR);
++		if (readl_poll_timeout(base + SUN6I_SPI0_GCR, val,
++				       !(val & SUN6I_CTL_SRST), 10000))
++			panic("SPI0: reset timeout");
++		writel(SPI0_CLK_DIV_BY_2, base + SUN6I_SPI0_CCTL);
++		writel(SUN6I_TCR_CS_MANUAL | SUN6I_TCR_CS_ACTIVE_LOW |
++		       SUN6I_TCR_CS_LEVEL, base + SUN6I_SPI0_TCR);
++		writel(reset, base + SUN6I_SPI0_FCR);
++		if (readl_poll_timeout(base + SUN6I_SPI0_FCR, val,
++				       !(val & reset), 10000))
++			panic("SPI0: FIFO reset timeout");
++		return;
++	}
++
+ 	spi0_pinmux_setup(pin_function);
+ 	spi0_enable_clock();
+ 	if (IS_ENABLED(CONFIG_SPL_SUNXI_SPI_NAND)) {
+@@ -438,15 +466,32 @@
+ 	writeb((u8)(addr >> 8), spi_tx_reg);
+ 	writeb((u8)(addr), spi_tx_reg);
+ 
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR))
++		clrbits_le32(spi_ctl_reg, SUN6I_TCR_CS_LEVEL);
++
+ 	/* Start the data transfer */
+ 	setbits_le32(spi_ctl_reg, spi_ctl_xch_bitmask);
+ 
+-	/* Wait until everything is received in the RX FIFO */
+-	while ((readl(spi_fifo_reg) & 0x7F) < 4 + bufsize)
+-		;
+-
+-	/* Skip 4 bytes */
+-	readl(spi_rx_reg);
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR)) {
++		u32 val;
++
++		if (readl_poll_timeout(spi_ctl_reg, val,
++				       !(val & spi_ctl_xch_bitmask), 10000) ||
++		    readl_poll_timeout(spi_fifo_reg, val,
++				       (val & 0xff) == 4 + bufsize, 10000)) {
++			setbits_le32(spi_ctl_reg, SUN6I_TCR_CS_LEVEL);
++			panic("SPI0: NOR read timeout at %x", addr);
++		}
++		setbits_le32(spi_ctl_reg, SUN6I_TCR_CS_LEVEL);
++
++		/* A word read can leave command bytes in the V851S FIFO. */
++		for (int i = 0; i < 4; i++)
++			readb(spi_rx_reg);
++	} else {
++		while ((readl(spi_fifo_reg) & 0x7F) < 4 + bufsize)
++			;
++		readl(spi_rx_reg);
++	}
+ 
+ 	/* Read the data */
+ 	while (bufsize-- > 0)
+@@ -495,10 +540,84 @@
+ 	}
+ }
+ 
++#define LY2872_NOR_END		0xf00000
++#define LY2872_KERNEL		0x41000000
++#define LY2872_FDT		0x43000000
++#define LY2872_ROOTFS		0x43400000
++
++/*
++ * Check the destinations before simple FIT reads any external data. Its
++ * hash checks run after each read and do not cover load addresses. Require
++ * the three references because missing loadables are normally optional.
++ */
++static int ly2872_check_fit(const void *fit, ulong size)
++{
++	static const struct {
++		const char *prop;
++		ulong addr;
++		u32 limit;
++	} images[] = {
++		{ FIT_KERNEL_PROP,   LY2872_KERNEL, 0x1000000 },
++		{ FIT_FDT_PROP,      LY2872_FDT,      0x10000 },
++		{ FIT_LOADABLE_PROP, LY2872_ROOTFS,  0xb80000 },
++	};
++	int conf, node, hash;
++	u32 offset, len;
++
++	if (fdt_check_full(fit, size))
++		return -EBADMSG;
++	conf = fit_find_config_node(fit);
++	if (conf < 0 || fdt_getprop(fit, conf, FIT_FIRMWARE_PROP, NULL))
++		return -EINVAL;
++
++	for (unsigned int i = 0; i < ARRAY_SIZE(images); i++) {
++		const char *prop = images[i].prop;
++
++		if (fit_conf_get_prop_node_count(fit, conf, prop) != 1)
++			return -EINVAL;
++		node = fit_conf_get_prop_node_index(fit, conf, prop, 0);
++		if (node < 0 ||
++		    fdt_getprop_u32(fit, node, FIT_LOAD_PROP) != images[i].addr ||
++		    fit_image_get_data_offset(fit, node, &offset) ||
++		    fdt_getprop(fit, node, FIT_DATA_POSITION_PROP, NULL) ||
++		    fit_image_get_data_size(fit, node, &len) ||
++		    !len || len > images[i].limit)
++			return -EINVAL;
++
++		/* The upstream verifier accepts missing and ignored hashes. */
++		hash = fdt_subnode_offset(fit, node, "hash-1");
++		if (hash < 0 || fdt_getprop(fit, hash, FIT_IGNORE_PROP, NULL))
++			return -EBADMSG;
++		/* A Linux loadable would ask SPL to append another FDT. */
++		if (images[i].addr == LY2872_ROOTFS &&
++		    fdt_getprop(fit, node, FIT_OS_PROP, NULL))
++			return -EINVAL;
++	}
++	return 0;
++}
++
+ static ulong spi_load_read(struct spl_load_info *load, ulong sector,
+ 			   ulong count, void *buf)
+ {
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR) &&
++	    (sector < CONFIG_SYS_SPI_U_BOOT_OFFS || sector >= LY2872_NOR_END ||
++	     count > LY2872_NOR_END - sector))
++		return 0;
++
+ 	spi0_read_data(buf, sector, count);
++
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR)) {
++		int ret = 0;
++
++		if (sector == CONFIG_SYS_SPI_U_BOOT_OFFS)
++			ret = ly2872_check_fit(buf, count);
++		else if ((ulong)buf == LY2872_FDT)
++			ret = fdt_check_full(buf, count);
++		if (ret) {
++			log_err("SPI0: invalid tree at %#lx (%d)\n", sector, ret);
++			return 0;
++		}
++	}
+ 
+ 	return count;
+ }
+@@ -510,23 +632,36 @@
+ {
+ 	int ret = 0;
+ 	struct legacy_img_hdr *header;
+-	uint32_t load_offset = sunxi_get_spl_size();
++	uint32_t load_offset = CONFIG_SYS_SPI_U_BOOT_OFFS;
+ 
+ 	header = (struct legacy_img_hdr *)CONFIG_TEXT_BASE;
+-	load_offset = max_t(uint32_t, load_offset, CONFIG_SYS_SPI_U_BOOT_OFFS);
++	if (!IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR))
++		load_offset = max_t(uint32_t, sunxi_get_spl_size(), load_offset);
+ 
+ 	spi0_init();
+ 
+ 	spi0_read_data((void *)header, load_offset, 0x40);
+ 
+-        if (IS_ENABLED(CONFIG_SPL_LOAD_FIT) &&
+-		image_get_magic(header) == FDT_MAGIC) {
++	/* Reject raw/legacy input and bound the allocation before reading FIT. */
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR) &&
++	    (fdt_check_header(header) || fdt_totalsize(header) > 0x10000)) {
++		ret = -EBADMSG;
++		goto out;
++	}
++
++	if (IS_ENABLED(CONFIG_SPL_LOAD_FIT) &&
++	    image_get_magic(header) == FDT_MAGIC) {
+ 		struct spl_load_info load;
+ 
+ 		debug("Found FIT image\n");
+ 		spl_load_init(&load, spi_load_read, NULL, 1);
+ 		ret = spl_load_simple_fit(spl_image, &load,
+ 					  load_offset, header);
++		if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR) && !ret &&
++		    (spl_image->os != IH_OS_LINUX ||
++		     spl_image->entry_point != LY2872_KERNEL ||
++		     (ulong)spl_image_fdt_addr(spl_image) != LY2872_FDT))
++			ret = -EINVAL;
+ 	} else {
+ 		ret = spl_parse_image_header(spl_image, bootdev, header);
+ 		if (ret)
+@@ -536,6 +671,7 @@
+ 			       load_offset, spl_image->size);
+ 	}
+ 
++out:
+ 	spi0_deinit();
+ 
+ 	return ret;

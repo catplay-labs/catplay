@@ -41,3 +41,31 @@ class CompressionSupportTests(unittest.TestCase):
     def test_unknown_algorithm_is_not_exported(self):
         with self.assertRaisesRegex(ValueError, "bitmap"):
             self.check(16, "")
+
+    def test_check_erofs_requires_magic_alignment_and_capacity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config"
+            config.write_text("CONFIG_EROFS_FS_ZIP=y\n")
+            image = root / "recovery.erofs"
+            image.write_bytes(bytes(4096))
+            with self.assertRaisesRegex(ValueError, "Not an EROFS"):
+                export.check_erofs(image, config, 0xF80000, "recovery")
+            valid = bytearray(4096)
+            struct.pack_into("<I", valid, 1024, 0xE0F5E1E2)
+            image.write_bytes(valid)
+            export.check_erofs(image, config, 0xF80000, "recovery")
+            image.write_bytes(valid + b"\0")
+            with self.assertRaisesRegex(ValueError, "4096-byte aligned"):
+                export.check_erofs(image, config, 0xF80000, "recovery")
+            image.write_bytes(valid)
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                export.check_erofs(image, config, 4095, "recovery")
+
+    def test_unified_fit_and_dram_quotas_allow_larger_kernel_and_rootfs(self):
+        self.assertEqual(export.FIT_CAPACITY, 0xE80000)
+        self.assertEqual(export.DRAM_CAPACITIES["zImage"], 0x1000000)
+        self.assertEqual(export.DRAM_CAPACITIES["board.dtb"], 0x10000)
+        self.assertEqual(export.DRAM_CAPACITIES["rootfs.erofs"], 0xB80000)
+        self.assertGreater(export.DRAM_CAPACITIES["zImage"], 0x3E0000)
+        self.assertGreater(export.DRAM_CAPACITIES["rootfs.erofs"], 0xA80000)

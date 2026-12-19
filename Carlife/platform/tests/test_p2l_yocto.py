@@ -13,11 +13,21 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 LAYER = ROOT / "yocto/meta-p2l"
 RUNTIME = LAYER / "recipes-bsp/p2l-runtime/files"
-UPSTREAM = Path(os.environ.get("P2L_TEST_FIRMWARE", ROOT / "build/src/catplay-firmware"))
+REVISION = json.loads((ROOT / "yocto/p2l-sources.lock.json").read_text())["firmware"]["revision"]
+UPSTREAM = Path(os.environ.get("P2L_TEST_FIRMWARE", ROOT / f"build/src/catplay-firmware-{REVISION}"))
 AOSP = Path(os.environ.get("P2L_TEST_AOSP", ROOT / "build/src/aosp-core-2314b110bdeb"))
 
 
 class FoundationTests(unittest.TestCase):
+    def test_parse_time_source_bundles(self):
+        recipes = LAYER / "recipes-apps/catplay"
+        for name in ("catplay", "catplay-g-iphone", "catplay-bench"):
+            append, = recipes.glob(name + "_*.bbappend")
+            self.assertIn("require p2l-catplay-source.inc", append.read_text())
+        source = (recipes / "p2l-catplay-source.inc").read_text()
+        self.assertIn('CATPLAY_SRC_BUNDLE_NAME:p2l = "catplay.tar.gz"', source)
+        self.assertIn('CATPLAY_SRC_BUNDLE:p2l = "${P2L_CATPLAY_BUNDLE_DIR}/catplay.tar.gz"', source)
+
     def test_runtime_shell_syntax(self):
         scripts = [p for p in RUNTIME.iterdir() if p.is_file() and p.read_text().startswith("#!/bin/sh")]
         scripts.append(RUNTIME / "usb.sh")
@@ -202,7 +212,7 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(commands, [["p2l-device", "network-init"], ["iw", "reg", "reload"]])
         self.assertIn("regulatory database reload failed (74)", result.stderr)
 
-    def test_profiles_share_only_the_external_staging_interface(self):
+    def test_only_ly8952_uses_external_staging(self):
         profiles = {board: (LAYER / ("conf/machine/" + board + ".conf")).read_text()
                     for board in ("ly2872", "ly8952")}
         self.assertIn('P2L_RADIO = "RTL8733BS"', profiles["ly2872"])
@@ -211,7 +221,9 @@ class FoundationTests(unittest.TestCase):
         self.assertNotIn("AIC", profiles["ly2872"])
         common = (LAYER / "conf/machine/include/p2l-v851s.inc").read_text()
         self.assertNotIn("v851s-rtl8733bs.conf", common)
-        self.assertIn('PREFERRED_PROVIDER_virtual/kernel = "linux-dummy"', common)
+        self.assertIn('PREFERRED_PROVIDER_virtual/kernel = "linux-dummy"', profiles["ly8952"])
+        self.assertIn('PREFERRED_PROVIDER_virtual/kernel = "linux-sunxi"', profiles["ly2872"])
+        self.assertIn('firmware-rtl8733bs rtl8733bs', profiles["ly2872"])
         recipe = (LAYER / "recipes-bsp/p2l-board-stage/p2l-board-stage_1.0.bb").read_text()
         self.assertIn('do_install[prefuncs] += "p2l_validate_stage"', recipe)
         self.assertNotIn("python ()", recipe)
@@ -229,7 +241,7 @@ class FoundationTests(unittest.TestCase):
                 raise Fatal(message)
         class Data:
             def __init__(self, stage):
-                self.values = {"P2L_STAGE_DIR": str(stage), "P2L_KERNEL_RELEASE": "7.2.7-v851s-p5", "MACHINE": "ly2872"}
+                self.values = {"P2L_STAGE_DIR": str(stage), "P2L_KERNEL_RELEASE": "7.2.7-ly8952-offline1", "MACHINE": "ly8952"}
             def getVar(self, name):
                 return self.values[name]
         namespace = {"bb": Logger}
@@ -238,13 +250,13 @@ class FoundationTests(unittest.TestCase):
             namespace["validate"](Data(""))
         with tempfile.TemporaryDirectory(prefix="p2l-yocto-stage-") as directory:
             root = Path(directory)
-            with self.assertRaisesRegex(Fatal, "Missing ly2872 native staging directory"):
+            with self.assertRaisesRegex(Fatal, "Missing ly8952 native staging directory"):
                 namespace["validate"](Data(root))
-            (root / "modules/7.2.7-v851s-p5").mkdir(parents=True)
+            (root / "modules/7.2.7-ly8952-offline1").mkdir(parents=True)
             (root / "firmware").mkdir()
             startup = root / "radio-start"
             startup.write_text("#!/bin/sh\nexit 0\n")
-            with self.assertRaisesRegex(Fatal, "Missing executable ly2872 native radio initialization"):
+            with self.assertRaisesRegex(Fatal, "Missing executable ly8952 native radio initialization"):
                 namespace["validate"](Data(root))
             startup.chmod(0o755)
             namespace["validate"](Data(root))

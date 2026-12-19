@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// carlinkit-otalib requires both USB and MFi wiring even in recovery.
+// See catplay-firmware aa443390669a, v851s3-aic8800d80.dts and boot_params.rs.
+/ {
+	boot-params {
+		compatible = "catplay,boot-params";
+		main-udc = "musb-hdrc.2.auto";
+		main-role-switch = "4100000.usb";
+		mfi-bus = <3>;
+		mfi-addr = <0x10>;
+	};
+};
