@@ -1,4 +1,4 @@
-#![cfg(feature = "serde")]
+#![cfg(feature = "codec")]
 
 use catplay_plist::{
     Date, Dictionary, PlistByteArray, PlistError, Value, XmlWriteOptions, from_bytes, from_xml_bytes, to_writer_xml,

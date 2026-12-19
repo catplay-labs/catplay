@@ -13,3 +13,11 @@ pub mod opus;
 pub mod pcm;
 
 pub mod runtime;
+
+#[cfg(any(
+    feature = "rust_aac_enc",
+    feature = "rust_aac_dec",
+    feature = "rust_opus_enc",
+    feature = "rust_opus_dec"
+))]
+mod native;

@@ -4,11 +4,10 @@ use std::{
 };
 
 use bytes::BytesMut;
+use catplay_cache::{KeyframeCacheEntry, KeyframeCacheFile, KeyframeCacheFileError, KeyframeCacheKey};
 use catplay_carplay::video::{AvccConfig, AvccConfigExtended, EncodedVideoFrame, NalChunk, Pts};
-use catplay_fb::{
-    Canvas, H264FrameBuffer, H264FrameBufferError, KeyframeCacheEntry, KeyframeCacheFile, KeyframeCacheFileError, KeyframeCacheKey,
-    RenderError, Renderer,
-};
+use catplay_fb::{Canvas, RenderError, Renderer};
+use catplay_intra::{IntraEncoder, IntraError};
 use catplay_tracing_macro::trace_time;
 use log::{info, warn};
 
@@ -20,7 +19,6 @@ pub struct UiRenderer {
     fps: u32,
     dpi: f32,
     fb: Renderer,
-    h264: Option<H264FrameBuffer>,
     headers: BytesMut,
     last_state: UiState,
     persist_dir: Option<PathBuf>,
@@ -29,7 +27,7 @@ pub struct UiRenderer {
 #[derive(thiserror::Error, Debug)]
 pub enum UiError {
     #[error("H264 error: {0}")]
-    H264(#[from] H264FrameBufferError),
+    H264(#[from] IntraError),
     #[error("Rendering error: {0}")]
     Render(#[from] RenderError),
     #[error("I/O error: {0}")]
@@ -39,8 +37,6 @@ pub enum UiError {
 pub type UiResult<T> = Result<T, UiError>;
 
 impl UiRenderer {
-    const RELEASE_ENCODER_MEMORY: bool = true;
-
     pub fn new(width: i32, height: i32, fps: u32, dpi: f32, persist_dir: Option<PathBuf>) -> UiResult<Self> {
         Ok(Self {
             width,
@@ -48,17 +44,10 @@ impl UiRenderer {
             fps,
             dpi,
             fb: Renderer::new(width, height, dpi),
-            h264: None,
             last_state: UiState::Hidden,
             headers: BytesMut::new(),
             persist_dir,
         })
-    }
-
-    fn release_encoder(&mut self) {
-        if Self::RELEASE_ENCODER_MEMORY {
-            self.h264.take();
-        }
     }
 
     fn render_framebuffer(&mut self, state: UiState, reset: bool) -> UiResult<()> {
@@ -88,18 +77,11 @@ impl UiRenderer {
 
     fn encode(&mut self) -> UiResult<BytesMut> {
         let mut out = BytesMut::new();
-        // Lazy-init encoder
-        if self.h264.is_none() {
-            self.h264
-                .replace(H264FrameBuffer::new(self.width, self.height, self.fps as _)?);
-        }
-        let h264 = self.h264.as_mut().unwrap();
-        h264.update_rgba(Canvas::as_rgba(self.fb.framebuffer()), &mut out)?;
+        let mut encoder = IntraEncoder::new(self.width, self.height, self.fps as _)?;
+        encoder.update_rgba(Canvas::as_rgba(self.fb.framebuffer()), &mut out)?;
 
         self.headers.clear();
-        h264.get_headers(&mut self.headers)?;
-        // Release memory taken by encoder (X264 + YUV shadow buffer)
-        self.release_encoder();
+        encoder.get_headers(&mut self.headers)?;
         Ok(out)
     }
 
@@ -244,6 +226,7 @@ impl UiRenderer {
         self.render_and_encode_frame(self.last_state.clone(), latency, false)
     }
 
+    #[cfg(test)]
     pub fn export_img_to_disk(&mut self, path: PathBuf) -> UiResult<()> {
         self.fb.export_to_disk(path)?;
         Ok(())
@@ -267,3 +250,56 @@ mod original_tests;
 #[cfg(all(test, feature = "output-carlife"))]
 #[path = "../../tests/unit/connection_ui.rs"]
 mod connection_tests;
+
+#[test]
+fn test_rendered_frame_can_be_serialized_by_transmitter() {
+    use catplay_carplay::{clock::MediaClockSession, screen::ScreenFrame};
+
+    let mut renderer = UiRenderer::new(800, 480, 60, 160.0, None).unwrap();
+    let frame = renderer
+        .render_and_encode_frame(
+            UiState::Connecting {
+                device: "Test".into(),
+                ticks: 0,
+            },
+            Duration::ZERO,
+            false,
+        )
+        .unwrap();
+
+    assert!(!frame.data.is_empty(), "intra must emit the first frame without requiring a flush");
+
+    ScreenFrame::video_proxied(frame, 4, &MediaClockSession::new())
+        .expect("renderer output must be accepted by the transmitter NAL serializer");
+}
+
+#[cfg(feature = "output-carplay")]
+#[test]
+fn test_waiting_for_connection_keyframe_cache_cycle() {
+    use catplay_tracing::logger::setup_test_logger;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    setup_test_logger(true);
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let persist_dir = std::env::temp_dir().join(format!("catplay-ui-cache-test-{}-{unique}", std::process::id()));
+    std::fs::create_dir(&persist_dir).unwrap();
+
+    let mut renderer = UiRenderer::new(1920, 720, 60, 168.0, Some(persist_dir.clone())).unwrap();
+    renderer
+        .render_and_encode_frame(UiState::WaitingForConnection, Duration::ZERO, false)
+        .unwrap();
+
+    let cache_file = persist_dir.join("catplay_welcome.h264");
+    assert!(cache_file.exists());
+
+    renderer
+        .render_and_encode_frame(UiState::WaitingForConnection, Duration::ZERO, false)
+        .unwrap();
+
+    let _ = std::fs::remove_file(cache_file);
+    let _ = std::fs::remove_dir(persist_dir);
+}

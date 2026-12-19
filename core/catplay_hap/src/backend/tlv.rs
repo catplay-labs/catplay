@@ -224,13 +224,6 @@ impl From<uuid::Error> for Error {
     }
 }
 
-impl From<srp::AuthError> for Error {
-    fn from(err: srp::AuthError) -> Self {
-        debug!("Error: {:?}", err);
-        Error::Authentication
-    }
-}
-
 pub type Container = Vec<Value>;
 
 impl Encodable for Container {

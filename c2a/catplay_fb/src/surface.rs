@@ -1,34 +1,36 @@
-use std::{mem, ops::Deref};
+use std::mem;
 
-use crate::{Canvas, DirtyRect, FontPixelSink, RasterCanvas, RasterError, ReclaimableVec, ReclaimableVecBuilder, ReclaimableVecError};
+use crate::{Canvas, DirtyRect, FontPixelSink, RasterCanvas, RasterError};
+use catplay_cache::{ReclaimableVec, ReclaimableVecBuilder, ReclaimableVecError};
 use catplay_raster::RasterLayout;
-use image::{ImageError, ImageResult, imageops::FilterType};
 
 enum Backing {
     Owned(Vec<u32>),
+    // Keep the original allocation layout for deallocation. Only aligned,
+    // complete RGBA pixels may enter this variant via Surface::from_rgba.
+    Rgba(Vec<u8>),
     Reclaimable(ReclaimableVecBuilder),
 }
 
 impl Backing {
     fn pixels(&self) -> &[u32] {
-        match self {
-            Self::Owned(words) => words,
-            Self::Reclaimable(builder) => {
-                let bytes = builder.as_slice();
-                // mmap data begins at a u32-aligned offset and has initialized
-                // bytes; builders are never discardable until build consumes them.
-                unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / 4) }
-            }
-        }
+        let bytes = match self {
+            Self::Owned(words) => return words,
+            Self::Rgba(bytes) => bytes.as_slice(),
+            Self::Reclaimable(builder) => builder.as_slice(),
+        };
+        // SAFETY: Both byte backings are aligned and initialized, with a
+        // whole number of pixels. Builders cannot be discarded before build.
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / 4) }
     }
     fn pixels_mut(&mut self) -> &mut [u32] {
-        match self {
-            Self::Owned(words) => words,
-            Self::Reclaimable(builder) => {
-                let len = builder.len() / 4;
-                unsafe { std::slice::from_raw_parts_mut(builder.as_mut_ptr().cast(), len) }
-            }
-        }
+        let (ptr, len) = match self {
+            Self::Owned(words) => return words,
+            Self::Rgba(bytes) => (bytes.as_mut_ptr(), bytes.len()),
+            Self::Reclaimable(builder) => (builder.as_mut_ptr(), builder.len()),
+        };
+        // SAFETY: same invariants as pixels(), with exclusive access.
+        unsafe { std::slice::from_raw_parts_mut(ptr.cast(), len / 4) }
     }
 }
 
@@ -76,8 +78,19 @@ pub enum SurfaceError {
 impl Surface {
     pub fn new(width: i32, height: i32) -> Self {
         let layout = RasterLayout::new(width, height, width.max(0) as usize).expect("invalid surface dimensions");
+        Self::with_backing(width, height, layout, Backing::Owned(vec![0; layout.pixel_count()]))
+    }
+
+    pub fn new_reclaimable(width: i32, height: i32) -> Result<Self, SurfaceError> {
+        let layout = RasterLayout::new(width, height, width.max(0) as usize)?;
+        let mut builder = ReclaimableVecBuilder::with_capacity(layout.pixel_count() * 4)?;
+        builder.set_len(layout.pixel_count() * 4)?;
+        Ok(Self::with_backing(width, height, layout, Backing::Reclaimable(builder)))
+    }
+
+    fn with_backing(width: i32, height: i32, layout: RasterLayout, backing: Backing) -> Self {
         Self {
-            backing: Backing::Owned(vec![0; layout.pixel_count()]),
+            backing,
             stride: layout.stride(),
             img_bytes: layout.pixel_count() * 4,
             img_u32s: layout.pixel_count(),
@@ -88,35 +101,47 @@ impl Surface {
         }
     }
 
-    pub fn new_reclaimable(width: i32, height: i32) -> Result<Self, SurfaceError> {
-        let layout = RasterLayout::new(width, height, width.max(0) as usize)?;
-        let mut builder = ReclaimableVecBuilder::with_capacity(layout.pixel_count() * 4)?;
-        builder.set_len(layout.pixel_count() * 4)?;
-        Ok(Self {
-            backing: Backing::Reclaimable(builder),
-            stride: layout.stride(),
-            img_bytes: layout.pixel_count() * 4,
-            img_u32s: layout.pixel_count(),
-            width,
-            height,
-            pen_color: 0,
-            dirty: DirtyRect::default(),
-        })
+    pub(crate) fn from_rgba(width: i32, height: i32, rgba: Vec<u8>) -> Option<Self> {
+        let layout = RasterLayout::new(width, height, width.max(0) as usize).ok()?;
+        if rgba.len() != layout.pixel_count() * 4 {
+            return None;
+        }
+        let backing = if rgba.as_ptr().cast::<u32>().is_aligned() {
+            Backing::Rgba(rgba)
+        } else {
+            // A byte allocator need only guarantee byte alignment.
+            Backing::Owned(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_ne_bytes)
+                    .collect(),
+            )
+        };
+        Some(Self::with_backing(width, height, layout, backing))
     }
 
-    pub fn from_image<C: Deref<Target = [u8]>>(img: image::ImageBuffer<image::Rgba<u8>, C>) -> Self {
-        let (w, h) = img.dimensions();
-        let mut me = Self::new(w as _, h as _);
-        Canvas::as_rgba(&mut me).copy_from_slice(img.as_ref());
-        me
-    }
-
-    pub fn as_image(&mut self) -> image::ImageBuffer<image::Rgba<u8>, &mut [u8]> {
-        image::ImageBuffer::from_raw(self.width as _, self.height as _, Canvas::as_rgba(self)).expect("invalid buffer")
-    }
-
-    pub fn resized(&mut self, w: u32, h: u32) -> Surface {
-        Self::from_image(image::imageops::resize(&self.as_image(), w, h, FilterType::Nearest))
+    pub fn resized(&self, w: u32, h: u32) -> Surface {
+        let (width, height) = (w as i32, h as i32);
+        if w == 0 || h == 0 || self.width == 0 || self.height == 0 {
+            return Self::new(width, height);
+        }
+        let layout = RasterLayout::new(width, height, w as usize).expect("invalid surface dimensions");
+        // Match image's nearest-neighbour pixel centers, including f32 rounding
+        // at exact boundaries. Compute the horizontal indices only once.
+        let indices = |src: i32, dst: u32| {
+            let ratio = src as f32 / dst as f32;
+            (0..dst).map(move |i| (((i as f32 + 0.5) * ratio) as usize).min(src as usize - 1))
+        };
+        let xs: Vec<_> = indices(self.width, w).collect();
+        let pixels = self.backing.pixels();
+        let mut out = Vec::with_capacity(layout.pixel_count());
+        for y in indices(self.height, h) {
+            let row = &pixels[y * self.stride..][..self.width as usize];
+            out.extend(xs.iter().map(|&x| row[x]));
+        }
+        Self::with_backing(width, height, layout, Backing::Owned(out))
     }
 
     pub fn into_reclaimable(self) -> Result<ReclaimableSurface, SurfaceError> {
@@ -136,10 +161,6 @@ impl Surface {
 
     pub fn canvas(&mut self) -> RasterCanvas<'_> {
         RasterCanvas::new(self.backing.pixels_mut(), self.width, self.height, self.stride).expect("invalid surface layout")
-    }
-
-    pub fn save_surface(&mut self, path: &str) -> ImageResult<()> {
-        self.as_image().save(path)
     }
 
     /// CRC failure after copying leaves destination contents unspecified; callers
@@ -247,22 +268,6 @@ impl ReclaimableSurface {
     pub fn validate(&self) -> Result<(), ReclaimableVecError> {
         self.backing.validate()
     }
-
-    pub fn save_surface(&self, path: &str) -> Result<(), SurfaceSaveError> {
-        let rgba = self.copy_rgba_to_vec()?;
-        let img: image::ImageBuffer<image::Rgba<u8>, _> =
-            image::ImageBuffer::from_raw(self.width as _, self.height as _, rgba).expect("invalid buffer");
-
-        img.save(path).map_err(SurfaceSaveError::Image)
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum SurfaceSaveError {
-    #[error("reclaimable backing error: {0}")]
-    Reclaimable(#[from] ReclaimableVecError),
-    #[error("failed to export image: {0}")]
-    Image(ImageError),
 }
 
 impl FontPixelSink for Surface {
@@ -291,9 +296,50 @@ pub const fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
     ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
 }
 
+#[inline(always)]
+fn blend_argb(dst: u32, src: u32) -> u32 {
+    let sa = (src >> 24) & 0xFF;
+    if sa == 0 {
+        return dst;
+    }
+
+    let inv = 255 - sa;
+
+    let sr = (src >> 16) & 0xFF;
+    let sg = (src >> 8) & 0xFF;
+    let sb = src & 0xFF;
+
+    let dr = (dst >> 16) & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let db = dst & 0xFF;
+    let da = (dst >> 24) & 0xFF;
+
+    let r = (sr * sa + dr * inv) / 255;
+    let g = (sg * sa + dg * inv) / 255;
+    let b = (sb * sa + db * inv) / 255;
+    let a = sa + (da * inv) / 255;
+
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_bytes_keep_allocation_and_allow_word_writes() {
+        let bytes = vec![1, 2, 3, 4, 5, 6, 7, 8];
+        let ptr = bytes.as_ptr();
+        let mut surface = Surface::from_rgba(2, 1, bytes).unwrap();
+        if ptr.cast::<u32>().is_aligned() {
+            assert_eq!(surface.rgba().as_ptr(), ptr);
+        }
+        assert_eq!(surface.rgba_u32()[0], u32::from_ne_bytes([1, 2, 3, 4]));
+        surface.as_rgba_u32()[1] = u32::from_ne_bytes([9, 10, 11, 12]);
+        assert_eq!(surface.rgba(), &[1, 2, 3, 4, 9, 10, 11, 12]);
+        assert!(Surface::from_rgba(2, 1, vec![0; 7]).is_none());
+        assert!(Surface::from_rgba(2, 1, vec![0; 9]).is_none());
+    }
 
     #[test]
     fn reclaimable_surface_copies_pixels_out_with_crc_check() {
@@ -376,30 +422,4 @@ mod tests {
         assert_eq!(dst.rgba_u32(), &[0xbf302f37]);
         assert_eq!(dst.rgba(), &0xbf302f37u32.to_ne_bytes());
     }
-}
-
-#[inline(always)]
-fn blend_argb(dst: u32, src: u32) -> u32 {
-    let sa = (src >> 24) & 0xFF;
-    if sa == 0 {
-        return dst;
-    }
-
-    let inv = 255 - sa;
-
-    let sr = (src >> 16) & 0xFF;
-    let sg = (src >> 8) & 0xFF;
-    let sb = src & 0xFF;
-
-    let dr = (dst >> 16) & 0xFF;
-    let dg = (dst >> 8) & 0xFF;
-    let db = dst & 0xFF;
-    let da = (dst >> 24) & 0xFF;
-
-    let r = (sr * sa + dr * inv) / 255;
-    let g = (sg * sa + dg * inv) / 255;
-    let b = (sb * sa + db * inv) / 255;
-    let a = sa + (da * inv) / 255;
-
-    (a << 24) | (r << 16) | (g << 8) | b
 }

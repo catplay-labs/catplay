@@ -1,11 +1,9 @@
 use aes::Aes128;
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
 
-use crate::cipher::HomeKitCipherError;
+use crate::chacha::HomeKitCipherError;
 
-/// Thin crypto wrapper so we can swap implementations per-arch later.
-///
-/// `ring` does not expose a public AES-CBC API, so this backend currently uses `aes`.
+/// AES-128-CBC without padding. Each call starts from the original IV.
 pub struct Aes128Cbc {
     cipher: Aes128,
     iv: [u8; 16],

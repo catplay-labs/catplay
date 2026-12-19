@@ -10,11 +10,12 @@ fn oem_mac_is_optional_and_latency_units_are_microseconds() {
             .any(|f| f.audio_type == Some(AudioType::Telephony))
     );
     assert!(
-        !serde_json::to_value(&info)
+        catplay_plist::to_value(&info)
             .unwrap()
-            .as_object()
+            .as_dictionary()
             .unwrap()
-            .contains_key("bluetoothIDs")
+            .get("bluetoothIDs")
+            .is_none()
     );
     config.oem_bt_mac = "aa:bb:cc:dd:ee:ff".into();
     config.audio_latencies_ms.telephony.output = 123;
@@ -25,7 +26,15 @@ fn oem_mac_is_optional_and_latency_units_are_microseconds() {
         .iter()
         .find(|l| l.audio_type == Some(AudioType::Telephony))
         .unwrap();
-    assert_eq!(serde_json::to_value(latency).unwrap()["outputLatencyMicros"], 123000);
+    assert_eq!(
+        catplay_plist::to_value(latency)
+            .unwrap()
+            .as_dictionary()
+            .unwrap()
+            .get("outputLatencyMicros")
+            .and_then(|v| v.as_unsigned_integer()),
+        Some(123000)
+    );
 }
 
 #[test]
@@ -54,5 +63,13 @@ fn media_advertisement_never_reports_less_than_its_local_prebuffer() {
         .iter()
         .find(|entry| entry.audio_type == Some(AudioType::Media))
         .unwrap();
-    assert_eq!(serde_json::to_value(media).unwrap()["outputLatencyMicros"], 420000);
+    assert_eq!(
+        catplay_plist::to_value(media)
+            .unwrap()
+            .as_dictionary()
+            .unwrap()
+            .get("outputLatencyMicros")
+            .and_then(|v| v.as_unsigned_integer()),
+        Some(420000)
+    );
 }

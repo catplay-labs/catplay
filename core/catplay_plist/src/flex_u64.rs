@@ -1,25 +1,27 @@
 use alloc::string::String;
 use core::ops::Deref;
-use serde::{Deserialize, Deserializer};
 
 /// An unsigned integer accepting decimal strings sent by nonconforming CarPlay head units.
 /// Serializes as an integer, including when the input was a string.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+
 pub struct FlexU64(u64);
 
-impl<'de> Deserialize<'de> for FlexU64 {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Repr {
-            Int(u64),
-            Str(String),
+impl crate::Encode for FlexU64 {
+    fn encode<B: crate::codec::Builder>(&self, b: &mut B, m: crate::codec::Mode) -> Result<Option<B::Item>, crate::codec::EncodeError> {
+        self.0.encode(b, m)
+    }
+}
+impl<'a> crate::Decode<'a> for FlexU64 {
+    fn decode(input: crate::Input<'a>) -> Result<Self, crate::codec::Error> {
+        if let Ok(value) = input.decode::<u64>() {
+            return Ok(Self(value));
         }
-        match Repr::deserialize(deserializer)? {
-            Repr::Int(value) => Ok(Self(value)),
-            Repr::Str(value) => value.parse().map(Self).map_err(serde::de::Error::custom),
-        }
+        input
+            .decode::<String>()?
+            .parse()
+            .map(Self)
+            .map_err(|_| crate::codec::Error::Message("invalid decimal u64".into()))
     }
 }
 

@@ -3,7 +3,7 @@ use catplay_plist::plist_struct;
 
 plist_struct! {
     pub struct TeardownPayload {
-        #[serde(default)]
+        #[plist(default)]
         pub streams: Vec<TeardownStream>,
     }
 }
@@ -24,7 +24,7 @@ impl TeardownPayload {
 
 plist_struct! {
     pub struct TeardownStream {
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
         pub uuid: Option<String>
     }

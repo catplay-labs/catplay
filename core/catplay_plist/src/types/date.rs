@@ -1,7 +1,5 @@
 use alloc::string::String;
 use core::{fmt, fmt::Write, time::Duration};
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use time::{OffsetDateTime, UtcDateTime, format_description::well_known::Rfc3339};
 
 /// UTC timestamp represented by a plist date object.
@@ -104,32 +102,6 @@ impl fmt::Display for InvalidXmlDate {
     }
 }
 impl core::error::Error for InvalidXmlDate {}
-
-#[cfg(feature = "serde")]
-impl Serialize for Date {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_newtype_struct(crate::PLIST_DATE, self.xml_text().as_str())
-    }
-}
-#[cfg(feature = "serde")]
-impl<'de> Deserialize<'de> for Date {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> de::Visitor<'de> for Visitor {
-            type Value = Date;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a plist date")
-            }
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Date, E> {
-                Date::from_xml_format(value).map_err(|_| E::custom("invalid plist date"))
-            }
-            fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<Date, D::Error> {
-                deserializer.deserialize_str(self)
-            }
-        }
-        deserializer.deserialize_newtype_struct(crate::PLIST_DATE, Visitor)
-    }
-}
 
 #[cfg(test)]
 mod tests {

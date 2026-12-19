@@ -1,4 +1,4 @@
-use catplay_hap::cipher::{HomeKitChaChaNonce, HomeKitCipher};
+use catplay_hap::chacha::{HomeKitChaChaNonce, HomeKitCipher};
 use catplay_tokio::AlignedOffsetBuf;
 use log::trace;
 

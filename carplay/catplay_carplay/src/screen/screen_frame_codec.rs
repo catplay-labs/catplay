@@ -3,13 +3,13 @@ use std::{mem, time::Instant};
 use bitflags::bitflags;
 use bytes::{Buf, BytesMut};
 use catplay_hap::aes::Aes128Ctr;
-use catplay_hap::cipher::HomeKitChaChaNonce;
+use catplay_hap::chacha::HomeKitChaChaNonce;
 #[cfg(not(test))]
-use catplay_hap::cipher::HomeKitCipher;
+use catplay_hap::chacha::HomeKitCipher;
 // Exercise the real prefetch path on the host too; production backend selection
 // is unchanged. Key derivation and direction still use the shared factory.
 #[cfg(test)]
-use catplay_hap::cipher::HomeKitCipherFast as HomeKitCipher;
+use catplay_hap::chacha::HomeKitCipherFast as HomeKitCipher;
 use catplay_tokio::{BytesMutUtil, Decoder, Encoder, EncoderComposite};
 use log::{debug, trace};
 
@@ -1222,10 +1222,7 @@ mod tests {
             config
         );
 
-        let view_area = [
-            Value64::from_f32(100.5, 21.25),
-            Value64::from_f32(600.75, 280.5),
-        ];
+        let view_area = [Value64::from_f32(100.5, 21.25), Value64::from_f32(600.75, 280.5)];
         let relayed = ScreenFrame::config(
             &decoded_config_frame
                 .config_decode(config.video_latency)

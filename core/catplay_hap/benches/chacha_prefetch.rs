@@ -1,6 +1,6 @@
 //! RX latency and total process CPU, with completed waste separate from in-flight work.
 //! `cargo bench -p catplay_hap --bench chacha_prefetch`
-use catplay_hap::cipher::{ChaChaPrefetchStats, HomeKitChaChaNonce, HomeKitCipherFast, HomeKitCipherRing};
+use catplay_hap::chacha::{ChaChaPrefetchStats, HomeKitChaChaNonce, HomeKitCipherFast, HomeKitCipherFused};
 use std::{
     hint::black_box,
     thread,
@@ -116,7 +116,7 @@ fn run(mode: Mode, skip_poly: bool, frames: &[(Vec<u8>, Vec<u8>)]) {
 }
 
 fn main() {
-    let mut tx = HomeKitCipherRing::new([0x53; 32]);
+    let mut tx = HomeKitCipherFused::new([0x53; 32]);
     let frames: Vec<_> = (0..40)
         .map(|i| {
             let len = [64 * 1024, 128 * 1024 + 1, 192 * 1024, 32 * 1024 + 7][i % 4];

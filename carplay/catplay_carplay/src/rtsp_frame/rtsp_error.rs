@@ -1,6 +1,6 @@
 use std::{error::Error as StdError, str::Utf8Error};
 
-use catplay_hap::cipher::HomeKitCipherError;
+use catplay_hap::chacha::HomeKitCipherError;
 use catplay_util::ArcBox;
 
 use crate::{msg::StreamType, rtsp_frame::HttpStatus};

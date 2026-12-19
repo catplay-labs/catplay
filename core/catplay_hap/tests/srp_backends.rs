@@ -1,135 +1,114 @@
-use catplay_hap::srp::{self, Client, Error, Server, srp_crate, srp_rust};
-
-fn backends() -> Vec<(Box<dyn Client>, Box<dyn Server>)> {
-    #[allow(unused_mut)]
-    let mut backends: Vec<(Box<dyn Client>, Box<dyn Server>)> = vec![
-        (Box::new(srp_crate::Client::new()), Box::new(srp_crate::Server::new())),
-        (Box::new(srp_rust::Client::new()), Box::new(srp_rust::Server::new())),
-        (srp::new_client(), srp::new_server()),
-    ];
-    #[cfg(feature = "openssl")]
-    backends.push((Box::new(srp::srp_openssl::Client::new()), Box::new(srp::srp_openssl::Server::new())));
-    backends
-}
+use catplay_hap::sha::sha256_parts;
+use catplay_hap::srp::{self, Error};
 
 #[test]
-fn all_backends_interoperate_with_and_without_cached_public_value() {
+fn reference_transcripts_with_and_without_cached_public_value() {
+    let client = srp::Client::new();
+    let server = srp::Server::new();
     let mut one = [0; 64];
     one[63] = 1;
-    for a in [[0x42; 64], one] {
+    // SHA-256(v || PAD(A) || PAD(B) || S) from the former RustCrypto backend,
+    // including the case where the public client value has 383 leading zeros.
+    for (a, expected_hash) in [
+        (
+            [0x42; 64],
+            [
+                80, 189, 63, 36, 191, 173, 118, 161, 36, 13, 54, 120, 239, 34, 90, 161, 42, 252, 136, 17, 18, 233, 184, 1, 242, 204, 138,
+                174, 98, 27, 224, 235,
+            ],
+        ),
+        (
+            one,
+            [
+                167, 253, 212, 39, 250, 93, 211, 217, 115, 101, 152, 44, 134, 105, 213, 238, 218, 177, 201, 5, 155, 213, 145, 150, 131,
+                129, 21, 25, 236, 193, 147, 159,
+            ],
+        ),
+    ] {
         let b = [0x24; 64];
         let salt = [0x19; 16];
-        let backends = backends();
-        let expected_verifier: srp::SmallVec<384> = backends[0]
-            .0
+        let verifier = client
             .compute_verifier(b"Pair-Setup", b"3939", &salt)
             .unwrap();
-        let expected_a_pub = backends[0].0.compute_public_ephemeral(&a).unwrap();
-        let expected_b_pub = backends[0]
-            .1
-            .compute_public_ephemeral(&b, &expected_verifier)
+        let a_pub = client.compute_public_ephemeral(&a).unwrap();
+        let b_pub = server.compute_public_ephemeral(&b, &verifier).unwrap();
+        let key: srp::SmallVec<384> = client
+            .process_reply(&a, b"Pair-Setup", b"3939", &salt, &b_pub)
             .unwrap();
-        for (client, _) in &backends {
-            let verifier = client
-                .compute_verifier(b"Pair-Setup", b"3939", &salt)
-                .unwrap();
-            assert_eq!(verifier, expected_verifier);
-            let a_pub = client.compute_public_ephemeral(&a).unwrap();
-            assert_eq!(a_pub, expected_a_pub);
-            for (_, server) in &backends {
-                let b_pub = server.compute_public_ephemeral(&b, &verifier).unwrap();
-                assert_eq!(b_pub, expected_b_pub);
-                let key: srp::SmallVec<384> = client
-                    .process_reply(&a, b"Pair-Setup", b"3939", &salt, &b_pub)
-                    .unwrap();
-                assert_eq!(
-                    key,
-                    server
-                        .process_reply_legacy(&b, &verifier, &a_pub, None)
-                        .unwrap()
-                );
-                assert_eq!(
-                    key,
-                    server
-                        .process_reply_legacy(&b, &verifier, &a_pub, Some(&b_pub))
-                        .unwrap()
-                );
-                let first = a_pub.iter().position(|&byte| byte != 0).unwrap();
-                let wire_a = &a_pub[first..];
-                assert_eq!(
-                    key,
-                    server
-                        .process_reply_legacy(&b, &verifier, wire_a, Some(&b_pub))
-                        .unwrap()
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn invalid_public_values_preserve_backend_errors() {
-    for (client, server) in backends() {
-        assert!(
-            client
-                .process_reply(&[1; 64], b"u", b"p", b"s", &[0])
-                .is_err()
-        );
-        assert!(
+        let (combined_a, combined_key) = client
+            .exchange(&a, b"Pair-Setup", b"3939", &salt, &b_pub)
+            .unwrap();
+        assert_eq!(combined_a, a_pub);
+        assert_eq!(combined_key, key);
+        let transcript = sha256_parts(&[verifier.as_ref(), &a_pub, &b_pub, &key]);
+        assert_eq!(transcript, expected_hash);
+        assert_eq!(
+            key,
             server
-                .process_reply_legacy(&[1; 64], &[1], &[0], None)
-                .is_err()
+                .process_reply_legacy(&b, &verifier, &a_pub, None)
+                .unwrap()
         );
-    }
-    let client: &dyn Client = &srp_rust::Client::new();
-    assert!(matches!(
-        client.process_reply(&[1; 64], b"u", b"p", b"s", &[0]),
-        Err(Error::Rust(_))
-    ));
-    let client: &dyn Client = &srp_crate::Client::new();
-    assert!(matches!(client.process_reply(&[1; 64], b"u", b"p", b"s", &[0]), Err(Error::Srp(_))));
-    #[cfg(feature = "openssl")]
-    {
-        let client: &dyn Client = &srp::srp_openssl::Client::new();
-        assert!(matches!(
-            client.process_reply(&[1; 64], b"u", b"p", b"s", &[0]),
-            Err(Error::OpenSsl(_))
-        ));
+        assert_eq!(
+            key,
+            server
+                .process_reply_legacy(&b, &verifier, &a_pub, Some(&b_pub))
+                .unwrap()
+        );
+        // A server that always recalculates B would also pass both checks above.
+        let mut other_b = b_pub;
+        other_b[0] ^= 1;
+        assert_ne!(
+            key,
+            server
+                .process_reply_legacy(&b, &verifier, &a_pub, Some(&other_b))
+                .unwrap()
+        );
+        let first = a_pub.iter().position(|&byte| byte != 0).unwrap();
+        let wire_a = &a_pub[first..];
+        assert_eq!(
+            key,
+            server
+                .process_reply_legacy(&b, &verifier, wire_a, Some(&b_pub))
+                .unwrap()
+        );
     }
 }
 
 #[test]
-fn factories_preserve_backend_selection() {
-    let client_error = srp::new_client()
-        .process_reply(&[1; 64], b"u", b"p", b"s", &[0])
-        .unwrap_err();
-    let server_error = srp::new_server()
-        .process_reply_legacy(&[1; 64], &[1], &[0], None)
-        .unwrap_err();
-    #[cfg(feature = "openssl")]
-    {
-        assert!(matches!(client_error, Error::OpenSsl(_)));
-        assert!(matches!(server_error, Error::OpenSsl(_)));
-    }
-    #[cfg(not(feature = "openssl"))]
-    {
-        assert!(matches!(client_error, Error::Srp(_)));
-        assert!(matches!(server_error, Error::Srp(_)));
+fn reject_invalid_public_values() {
+    let client = srp::Client::new();
+    let invalid = |e| assert_eq!(e, Error::InvalidPublicValue);
+    invalid(
+        client
+            .process_reply(&[1; 64], b"u", b"p", b"s", &[0])
+            .unwrap_err(),
+    );
+    invalid(
+        client
+            .exchange(&[1; 64], b"u", b"p", b"s", &[0])
+            .unwrap_err(),
+    );
+    for cached in [None, Some(&[1][..])] {
+        invalid(
+            srp::Server::new()
+                .process_reply_legacy(&[1; 64], &[1], &[0], cached)
+                .unwrap_err(),
+        );
     }
 }
 
 #[test]
 fn public_ephemerals_have_fixed_width_and_left_padding() {
+    let client = srp::Client::new();
+    let server = srp::Server::new();
     let mut one = [0; 64];
     one[63] = 1;
     let mut expected = [0; 384];
     expected[383] = 5;
-    for (client, server) in backends() {
-        let a_pub: [u8; 384] = client.compute_public_ephemeral(&one).unwrap();
-        assert_eq!(a_pub, expected);
-        // With v=0 the public server value is also g^b, so this exercises
-        // leading zeros in the server output without relying on randomness.
-        let b_pub: [u8; 384] = server.compute_public_ephemeral(&one, &[0]).unwrap();
-        assert_eq!(b_pub, expected);
-    }
+    let a_pub: [u8; 384] = client.compute_public_ephemeral(&one).unwrap();
+    assert_eq!(a_pub, expected);
+    // With v=0 the public server value is also g^b, so this exercises
+    // leading zeros in the server output without relying on randomness.
+    let b_pub: [u8; 384] = server.compute_public_ephemeral(&one, &[0]).unwrap();
+    assert_eq!(b_pub, expected);
 }

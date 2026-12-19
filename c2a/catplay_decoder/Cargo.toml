@@ -1,0 +1,16 @@
+[package]
+name = "catplay_decoder"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+catplay_yuv = { path = "../catplay_yuv", default-features = false }
+openh264 = { version = "0.9.3", optional = true }
+thiserror = { version = "2.0.18", optional = true }
+
+[features]
+default = []
+openh264 = ["dep:openh264", "dep:thiserror"]
+
+[dev-dependencies]
+crc32fast = "1.5.0"

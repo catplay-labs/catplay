@@ -4,8 +4,6 @@ use core::{
     ops::{Index, IndexMut},
 };
 use indexmap::IndexMap;
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeMap};
 
 use super::Value;
 
@@ -119,39 +117,5 @@ impl<'a> IntoIterator for &'a mut Dictionary {
     type IntoIter = indexmap::map::IterMut<'a, String, Value>;
     fn into_iter(self) -> Self::IntoIter {
         self.map.iter_mut()
-    }
-}
-
-#[cfg(feature = "serde")]
-impl Serialize for Dictionary {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.len()))?;
-        for (key, value) in self {
-            map.serialize_entry(key, value)?;
-        }
-        map.end()
-    }
-}
-#[cfg(feature = "serde")]
-impl<'de> Deserialize<'de> for Dictionary {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> de::Visitor<'de> for Visitor {
-            type Value = Dictionary;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a plist dictionary")
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Dictionary, E> {
-                Ok(Dictionary::new())
-            }
-            fn visit_map<M: de::MapAccess<'de>>(self, mut access: M) -> Result<Dictionary, M::Error> {
-                let mut result = Dictionary::new();
-                while let Some((key, value)) = access.next_entry()? {
-                    result.insert(key, value);
-                }
-                Ok(result)
-            }
-        }
-        deserializer.deserialize_map(Visitor)
     }
 }

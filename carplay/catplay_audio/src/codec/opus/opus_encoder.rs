@@ -41,6 +41,46 @@ impl AudioEncoderFactory for OpusEncoder {
     }
 }
 
+impl OpusEncoder {
+    pub fn new_with_options(
+        input: AudioStreamBasicDescription,
+        output: AudioStreamBasicDescription,
+        options: crate::codec::runtime::CodecOptions,
+    ) -> Result<Self, OpusError> {
+        use crate::codec::runtime::OpusMode;
+        let mut enc = Self::new(input, output)?;
+        if let Some(bitrate) = options.bitrate {
+            enc.opus.set_bitrate(opus2::Bitrate::Bits(
+                i32::try_from(bitrate).map_err(|_| OpusError::Opus("bitrate", "exceeds i32"))?,
+            ))?;
+        }
+        if let Some(complexity) = options.complexity {
+            enc.opus.set_complexity(i32::from(complexity))?;
+        }
+        match options.opus_mode {
+            OpusMode::Celt => {
+                enc.opus.set_application(opus2::Application::LowDelay)?;
+                enc.opus.set_vbr(false)?;
+                enc.opus.set_bandwidth(match output.sample_rate {
+                    8000 => opus2::Bandwidth::Narrowband,
+                    12000 | 16000 => opus2::Bandwidth::Wideband,
+                    24000 => opus2::Bandwidth::Superwideband,
+                    _ => opus2::Bandwidth::Fullband,
+                })?;
+            }
+            OpusMode::Voice => {
+                enc.opus.set_application(opus2::Application::Voip)?;
+                enc.opus.set_bandwidth(opus2::Bandwidth::Wideband)?;
+                enc.opus.set_max_bandwidth(opus2::Bandwidth::Wideband)?;
+                enc.opus.set_signal(opus2::Signal::Voice)?;
+                enc.opus.set_vbr(false)?;
+            }
+            _ => {}
+        }
+        Ok(enc)
+    }
+}
+
 impl AudioEncoder for OpusEncoder {
     type Error = OpusError;
     type Sample = i16;
