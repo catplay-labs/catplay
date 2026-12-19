@@ -7,34 +7,34 @@ use catplay_plist::{PlistByteArray, plist_struct};
 plist_struct! {
     pub struct InitialSetup {
         /// Bluetooth MAC address (preferably)
-        #[serde(rename = "deviceID")]
+        #[plist(rename = "deviceID")]
         pub device_id: String,
-        #[serde(default)]
+        #[plist(default)]
         pub mac_address: String,
         pub model: String,
         pub name: String,
         pub os_build_version: String,
 
-        #[serde(rename = "sessionUUID")]
+        #[plist(rename = "sessionUUID")]
         pub session_uuid: String,
         pub source_version: String,
 
         pub streams: Option<Vec<StreamDescription>>,
 
-        #[serde(default)]
+        #[plist(default)]
         pub stats_collection_enabled: bool,
         pub timing_port: u16,
 
         // Modern extra keys
         pub os_version: Option<String>,
         pub os_name: Option<String>,
-        #[serde(rename = "sessionCorrelationUUID")]
+        #[plist(rename = "sessionCorrelationUUID")]
         pub session_correlation_uuid: Option<String>,
-        #[serde(default)]
+        #[plist(default)]
         pub update_session_request: bool,
-        #[serde(default)]
+        #[plist(default)]
         pub keep_alive_low_power: bool,
-        #[serde(default)]
+        #[plist(default)]
         pub features: Vec<ControllerFeature>,
 
         // Non-CarPlay keys
@@ -43,7 +43,7 @@ plist_struct! {
         pub eiv: Option<PlistByteArray>,
         pub timing_protocol: Option<String>,
 
-        #[serde(default)]
+        #[plist(default)]
         pub is_screen_mirroring_session: bool
 
     }
@@ -57,7 +57,7 @@ plist_struct! {
         pub timing_port: u16,
 
         // Modern extra keys
-        #[serde(default)]
+        #[plist(default)]
         pub enabled_features: Vec<ControllerFeature>,
     }
 }

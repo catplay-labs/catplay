@@ -1,9 +1,9 @@
+use crate::{Encode, Owned};
 use alloc::string::ToString;
 use bytes::BytesMut;
-use serde::{Serialize, de::DeserializeOwned};
 
-use crate::bplist::{ScratchBuffers, serde::decode};
 use crate::{PlistError, PlistResult};
+use crate::{bplist::ScratchBuffers, codec::decode};
 
 /// A caching binary-plist encoder with reusable output and scratch.
 ///
@@ -32,7 +32,7 @@ impl CachingSerializer {
         }
     }
 
-    pub fn serialize<T: Serialize>(&mut self, value: &T) -> PlistResult<BytesMut> {
+    pub fn serialize<T: Encode>(&mut self, value: &T) -> PlistResult<BytesMut> {
         self.buf.reserve(self.cache_size);
         let mut out = self.buf.split_off(0);
         if let Err(err) = self.scratch.encode_into_reusing_capacity(value, &mut out) {
@@ -42,11 +42,11 @@ impl CachingSerializer {
         Ok(out)
     }
 
-    pub fn deserialize<T: DeserializeOwned>(&mut self, data: &[u8]) -> PlistResult<T> {
+    pub fn deserialize<T: Owned>(&mut self, data: &[u8]) -> PlistResult<T> {
         self.deserializer_inner(data)
     }
 
-    fn deserializer_inner<T: DeserializeOwned>(&mut self, data: &[u8]) -> PlistResult<T> {
+    fn deserializer_inner<T: Owned>(&mut self, data: &[u8]) -> PlistResult<T> {
         if data.is_empty() {
             return Err(PlistError::Empty);
         }
@@ -64,15 +64,15 @@ impl CachingSerializer {
 mod tests {
     use std::cell::Cell;
 
+    use crate::codec::*;
     use crate::{CachingSerializer, PlistByteArray, plist_decode, plist_encode, plist_struct};
-    use serde::Serialize;
 
     struct Counted<'a>(&'a Cell<usize>);
 
-    impl Serialize for Counted<'_> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    impl Encode for Counted<'_> {
+        fn encode<B: Builder>(&self, b: &mut B, m: Mode) -> Result<Option<B::Item>, EncodeError> {
             self.0.set(self.0.get() + 1);
-            serializer.serialize_str("CatPlay")
+            "CatPlay".encode(b, m)
         }
     }
 

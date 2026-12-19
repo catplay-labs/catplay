@@ -1,8 +1,8 @@
-#![cfg(feature = "serde")]
+#![cfg(feature = "codec")]
 
 use catplay_plist::bplist::wire::decode::{Document, Integer as WireInteger, Object};
+use catplay_plist::codec::Plist;
 use catplay_plist::{Date, Dictionary, Error, Integer, Uid, Value, from_bytes, from_value, to_value, to_writer_binary};
-use serde::Deserialize;
 
 #[test]
 fn local_value_round_trips_binary_and_exposes_wire_objects() {
@@ -42,7 +42,7 @@ fn local_value_reads_xml() {
     assert_eq!(Value::from_xml_bytes(output.as_slice()).unwrap(), value);
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Default, Plist, PartialEq)]
 struct Payload {
     name: String,
     omitted: Option<u64>,

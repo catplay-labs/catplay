@@ -14,56 +14,54 @@ impl PcmDecoder {
     #[inline(always)]
     pub(crate) fn copy_pcm16_be_to_samples(bytes: &[u8], output: &mut [i16]) {
         let sample_count = output.len();
-        debug_assert_eq!(bytes.len(), sample_count * 2);
+        assert_eq!(bytes.len(), sample_count * 2);
 
         if !cfg!(target_endian = "little") {
+            // SAFETY: the length check covers this exclusive slice and i16 has no padding.
             let out_bytes = unsafe { std::slice::from_raw_parts_mut(output.as_mut_ptr() as *mut u8, bytes.len()) };
             out_bytes.copy_from_slice(bytes);
             return;
         }
 
+        // SAFETY: every pair of bytes represents a valid i16. align_to handles alignment.
         let (prefix, src_i16, suffix) = unsafe { bytes.align_to::<i16>() };
 
         if prefix.is_empty() && suffix.is_empty() && src_i16.len() >= sample_count {
-            for (o, &v) in output.iter_mut().zip(&src_i16[..sample_count]) {
-                *o = v.swap_bytes();
-            }
+            super::byteswap::swap(src_i16, output);
             return;
         }
 
         debug!("PCM decode slow-path (unaligned BE -> LE)");
 
-        for (o, chunk) in output.iter_mut().zip(bytes.chunks_exact(2)) {
-            *o = i16::from_be_bytes([chunk[0], chunk[1]]);
+        for (o, &chunk) in output.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            *o = i16::from_be_bytes(chunk);
         }
     }
 
     #[inline(always)]
     pub(crate) fn copy_samples_to_pcm16_be(samples: &[i16], output: &mut [u8]) {
         let sample_count = samples.len();
-        debug_assert_eq!(output.len(), sample_count * 2);
+        assert_eq!(output.len(), sample_count * 2);
 
         if !cfg!(target_endian = "little") {
+            // SAFETY: the length check covers the complete initialized i16 slice.
             let src = unsafe { std::slice::from_raw_parts(samples.as_ptr() as *const u8, output.len()) };
             output.copy_from_slice(src);
             return;
         }
 
+        // SAFETY: i16 accepts every bit pattern. align_to_mut provides disjoint slices.
         let (prefix, out_i16, suffix) = unsafe { output.align_to_mut::<i16>() };
 
         if prefix.is_empty() && suffix.is_empty() && out_i16.len() >= sample_count {
-            for (o, &s) in out_i16[..sample_count].iter_mut().zip(samples) {
-                *o = s.swap_bytes();
-            }
+            super::byteswap::swap(samples, out_i16);
             return;
         }
 
         debug!("PCM encode slow-path (unaligned LE -> BE)");
 
-        for (chunk, &s) in output.chunks_exact_mut(2).zip(samples) {
-            let b = s.to_be_bytes();
-            chunk[0] = b[0];
-            chunk[1] = b[1];
+        for (chunk, &s) in output.as_chunks_mut::<2>().0.iter_mut().zip(samples) {
+            *chunk = s.to_be_bytes();
         }
     }
 }

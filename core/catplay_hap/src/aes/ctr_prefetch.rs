@@ -232,8 +232,13 @@ impl<B: Aes128CtrEngine> Aes128CtrPrefetch<B> {
             0,
             "aes-ctr-prefetch",
             CHUNK_SIZE,
-        )
-        .with_request_alignment(32);
+        );
+        // Request rounding is only needed by the asynchronous worker. The
+        // no_std provider generates exactly the requested position and length.
+        #[cfg(feature = "std")]
+        {
+            inner = inner.with_request_alignment(32);
+        }
         inner.start_worker()?;
         Ok(Self { inner })
     }

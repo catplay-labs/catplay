@@ -8,33 +8,33 @@ use catplay_plist::{downcast_enum_to_legacy_u64, plist_enum_untagged, plist_stru
 
 plist_struct! {
     pub struct StreamDescriptionAudio {
-        #[serde(
+        #[plist(
             rename = "streamConnectionID",
             with = "u64_as_i64"
         )]
         pub stream_connection_id: u64,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
 
-        #[serde(with = "downcast_enum_to_legacy_u64")]
+        #[plist(with = "downcast_enum_to_legacy_u64")]
         pub audio_format: AudioFormat,
         pub audio_latency_ms: u64,
         pub audio_loopback: Option<bool>,
-        #[serde(default)]
+        #[plist(default)]
         pub audio_type: AudioType,
         pub control_port: Option<u16>,
         pub data_port: Option<u16>,
 
-        #[serde(default, deserialize_with = "deserialize_audio_input")]
+        #[plist(default, with = "optional_audio_input", skip_serializing_if = "Option::is_none")]
         pub input: Option<bool>,
         pub spf: Option<u64>,
         pub vocoder_info: Option<VocoderInfo>,
 
         // Modern CarPlay
-        #[serde(rename = "supportsRTPPacketRedundancy")]
-        #[serde(default)]
+        #[plist(rename = "supportsRTPPacketRedundancy")]
+        #[plist(default)]
         pub supports_rtp_packet_redundancy: bool,
-        #[serde(default)]
+        #[plist(default)]
         pub supports_high_accuracy_timestamps: bool
     }
 }
@@ -47,28 +47,28 @@ plist_struct! {
         pub latency_max: u64,           // 88200
         pub sr: u32,
 
-        #[serde(default)]
+        #[plist(default)]
         pub audio_mode: String, // "default"
 
         pub control_port: u16,
         pub is_media: bool, // true
 
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType, // LegacyAudio (96)
 
-        #[serde(rename = "streamConnectionID", with = "u64_as_i64", default)]
+        #[plist(rename = "streamConnectionID", with = "u64_as_i64", default)]
         pub stream_connection_id: u64, // default 0
 
-        #[serde(default)]
+        #[plist(default)]
         pub supports_dynamic_stream_id: bool,
 
-        #[serde(default)]
+        #[plist(default)]
         pub redundant_audio: u32, // default 0
 
-        #[serde(default)]
+        #[plist(default)]
         pub using_screen: bool, // default false
 
-        #[serde(with = "downcast_enum_to_legacy_u64")]
+        #[plist(with = "downcast_enum_to_legacy_u64")]
         pub audio_format: AudioFormat,
     }
 }
@@ -96,12 +96,12 @@ impl StreamDescriptionAudioLegacy {
 
 plist_struct! {
     pub struct StreamDescriptionScreen {
-        #[serde(
+        #[plist(
             rename = "streamConnectionID",
             with = "u64_as_i64"
         )]
         pub stream_connection_id: u64,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
         pub latency_ms: Option<u64>,
         pub uuid: Option<String>
@@ -121,30 +121,39 @@ plist_enum_untagged! {
 
 plist_struct! {
     pub struct StreamDescriptionData {
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
-        #[serde(rename = "clientTypeUUID")]
+        #[plist(rename = "clientTypeUUID")]
         pub client_type_uuid: String,
-        #[serde(with = "u64_as_i64")]
+        #[plist(with = "u64_as_i64")]
         pub seed: u64,
-        #[serde(rename = "streamConnectionID", with = "optional_u64_as_i64", default)]
+        #[plist(rename = "streamConnectionID", with = "optional_u64_as_i64", default)]
         pub stream_connection_id: Option<u64>,
         pub control_type: Option<u8>,
     }
 }
 
 mod optional_u64_as_i64 {
-    use serde::{Deserialize, Deserializer, Serializer};
+    use catplay_plist::{Input, codec::Error, u64_as_i64};
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-        Ok(Option::<i64>::deserialize(deserializer)?.map(|value| value as u64))
+    pub fn decode(input: Input<'_>) -> Result<Option<u64>, Error> {
+        u64_as_i64::decode(input).map(Some)
     }
 
-    pub fn serialize<S: Serializer>(value: &Option<u64>, serializer: S) -> Result<S::Ok, S::Error> {
-        match value {
-            Some(value) => serializer.serialize_some(&(*value as i64)),
-            None => serializer.serialize_none(),
-        }
+    pub fn encode(value: &Option<u64>) -> Option<i64> {
+        value.as_ref().map(u64_as_i64::encode)
+    }
+}
+
+mod optional_audio_input {
+    use catplay_plist::{FlexBool, Input, codec::Error};
+
+    pub fn decode(input: Input<'_>) -> Result<Option<bool>, Error> {
+        input.decode::<FlexBool>().map(|value| Some(value.to_bool()))
+    }
+
+    pub fn encode(value: &Option<bool>) -> Option<bool> {
+        *value
     }
 }
 
@@ -157,9 +166,9 @@ plist_struct! {
 plist_struct! {
     pub struct StreamDescriptionResponse {
         pub data_port: u16,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
-        #[serde(
+        #[plist(
             rename = "streamConnectionID",
             with = "u64_as_i64",
             default
@@ -172,10 +181,10 @@ plist_struct! {
         pub timestamp_raw_ns: Option<u64>,
 
         // Modern CarPlay
-        #[serde(rename = "supportsRTPPacketRedundancy")]
-        #[serde(default)]
+        #[plist(rename = "supportsRTPPacketRedundancy")]
+        #[plist(default)]
         pub supports_rtp_packet_redundancy: bool,
-        #[serde(default)]
+        #[plist(default)]
         pub supports_high_accuracy_timestamps: bool,
     }
 }
@@ -183,9 +192,9 @@ plist_struct! {
 plist_struct! {
     pub struct StreamFeedback {
         pub sr: Option<f32>,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
-        #[serde(
+        #[plist(
             rename = "streamConnectionID",
             with = "u64_as_i64"
         )]
@@ -253,22 +262,6 @@ impl StreamDescriptionAudio {
     }
 }
 
-fn deserialize_audio_input<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
-    use serde::Deserialize;
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Input {
-        Bool(bool),
-        Integer(i64),
-    }
-
-    Ok(Option::<Input>::deserialize(deserializer)?.map(|input| match input {
-        Input::Bool(input) => input,
-        Input::Integer(input) => input != 0,
-    }))
-}
-
 impl StreamDescriptionResponse {
     pub fn new_audio(
         stream_type: StreamType,
@@ -313,11 +306,11 @@ impl From<StreamDescriptionScreen> for StreamDescription {
 plist_struct! {
     pub struct StreamDescriptionDataResponse {
         pub data_port: u16,
-        #[serde(rename = "type")]
+        #[plist(rename = "type")]
         pub stream_type: StreamType,
-        #[serde(rename = "streamID")]
+        #[plist(rename = "streamID")]
         pub stream_id: u64,
-        #[serde(rename = "streamConnectionID", with = "optional_u64_as_i64", default)]
+        #[plist(rename = "streamConnectionID", with = "optional_u64_as_i64", default)]
         pub stream_connection_id: Option<u64>,
     }
 }
@@ -330,5 +323,21 @@ impl StreamDescriptionDataResponse {
             stream_id: 1,
             stream_connection_id,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_without_stream_connection_id_deserializes_as_audio() {
+        let response: StreamDescriptionResponse =
+            catplay_plist::from_xml_bytes(b"<dict><key>dataPort</key><integer>65526</integer><key>type</key><integer>100</integer></dict>")
+                .unwrap();
+
+        assert_eq!(response.data_port, 65526);
+        assert_eq!(response.stream_type, StreamType::MainAudio);
+        assert_eq!(response.stream_connection_id, 0);
     }
 }

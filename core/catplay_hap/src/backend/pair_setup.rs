@@ -6,20 +6,17 @@ use alloc::{
 };
 use catplay_tracing_macro::trace_time;
 use log::debug;
-use ring::{
-    rand::{SecureRandom, SystemRandom},
-    signature::KeyPair,
-};
 use uuid::Uuid;
 
 use crate::{
     HomekitIdentity,
     backend::{
-        hkdf::{client_proof, hkdf_extract_and_expand, sha512, verify_client_proof, verify_server_proof},
+        hkdf::{client_proof, hkdf_extract_and_expand, verify_client_proof, verify_server_proof},
         tlv::Method,
     },
-    cipher::{HomeKitChaChaNonce, HomeKitCipher},
-    create_ed25519_pubkey, key32_from_vec,
+    chacha::{HomeKitChaChaNonce, HomeKitCipher},
+    curve25519::create_ed25519_pubkey,
+    sha::sha512,
     storage::HomekitStorage,
     tlv::TlvContainer,
 };
@@ -151,12 +148,11 @@ pub struct PairSetupCache<'a> {
 }
 
 impl<'a> PairSetupCache<'a> {
-    pub fn random(pin: &'a str) -> Self {
-        let rng = SystemRandom::new();
+    pub fn random(pin: &'a str) -> Result<Self, tlv::Error> {
         let mut salt = [0u8; 16];
-        rng.fill(&mut salt).unwrap();
+        getrandom::fill(&mut salt).map_err(|_| tlv::Error::Unknown)?;
         let mut b = [0u8; 64];
-        rng.fill(&mut b).unwrap();
+        getrandom::fill(&mut b).map_err(|_| tlv::Error::Unknown)?;
 
         let mut me = Self {
             salt,
@@ -170,7 +166,7 @@ impl<'a> PairSetupCache<'a> {
         };
         me.compute_verifier();
         me.compute_public_ephemeral();
-        me
+        Ok(me)
     }
 
     pub fn compute_verifier(&mut self) -> Vec<u8> {
@@ -178,7 +174,7 @@ impl<'a> PairSetupCache<'a> {
             return self.verifier[..self.verifier_len].into();
         }
 
-        let verifier = srp::new_client()
+        let verifier = srp::Client::new()
             .compute_verifier(b"Pair-Setup", self.pin.as_bytes(), &self.salt)
             .expect("SRP verifier computation failed");
         self.verifier[..verifier.len()].copy_from_slice(&verifier);
@@ -194,7 +190,7 @@ impl<'a> PairSetupCache<'a> {
         }
 
         let verifier = self.compute_verifier();
-        let b_pub = srp::new_server()
+        let b_pub = srp::Server::new()
             .compute_public_ephemeral(&self.b, &verifier)
             .expect("SRP server public ephemeral computation failed");
         self.b_pub = b_pub;
@@ -206,7 +202,7 @@ impl<'a> PairSetupCache<'a> {
 
 #[test]
 fn generate_cache() {
-    let cache = PairSetupCache::random(CARPLAY_MAGIC_PIN);
+    let cache = PairSetupCache::random(CARPLAY_MAGIC_PIN).unwrap();
 
     println!("const CARPLAY_CACHE: PairSetupCache = PairSetupCache {{");
     println!("  salt: {:?},", cache.salt);
@@ -299,7 +295,7 @@ impl PairSetup {
 
         let mut cache = CARPLAY_CACHE;
         if cache.pin != pin || !cfg!(feature = "carplay_pair_setup_cache") {
-            cache = PairSetupCache::random(&pin);
+            cache = PairSetupCache::random(&pin)?;
         } else {
             debug!("pair setup M1: using cached salt/b/verifier to speed-up pairing flow");
         }
@@ -341,7 +337,7 @@ impl PairSetup {
             .ok_or(tlv::Error::Unknown)?;
 
         let b = private_ephemeral(&b)?;
-        let verifier_key = srp::new_server()
+        let verifier_key = srp::Server::new()
             .process_reply_legacy(b, &verifier, &a_pub, Some(&b_pub))
             .inspect_err(|e| debug!("pair_setup error at process_reply: {e:?}"))
             .map_err(|_| tlv::Error::Authentication)?;
@@ -385,7 +381,7 @@ impl PairSetup {
             .ok_or(tlv::Error::Unknown)?;
         let device_pubkey_raw = sub_tlv
             .get(&(Type::PublicKey as u8))
-            .and_then(|v| key32_from_vec(v))
+            .and_then(|v| v.as_slice().try_into().ok())
             .ok_or(tlv::Error::Unknown)?;
 
         let device_pubkey = create_ed25519_pubkey(&device_pubkey_raw);
@@ -484,23 +480,12 @@ impl PairSetup {
             .remove(&(Type::PublicKey as u8))
             .ok_or(tlv::Error::Unknown)?;
 
-        let rng = SystemRandom::new();
         let mut a = [0u8; 64];
-        rng.fill(&mut a).unwrap();
-
-        // let g: &'static SrpGroup = match b_pub.len() {
-        //     384 => &G_3072,
-        //     256 => &G_2048,
-        //     _ => return Err(tlv::Error::Authentication),
-        // };
+        getrandom::fill(&mut a).map_err(|_| tlv::Error::Unknown)?;
 
         let a = private_ephemeral(&a)?;
-        let a_pub = srp::new_client()
-            .compute_public_ephemeral(a)
-            .map_err(|_| tlv::Error::Authentication)?;
-
-        let verifier_key = srp::new_client()
-            .process_reply(a, b"Pair-Setup", pin.as_bytes(), &salt, &b_pub)
+        let (a_pub, verifier_key) = srp::Client::new()
+            .exchange(a, b"Pair-Setup", pin.as_bytes(), &salt, &b_pub)
             .map_err(|_| tlv::Error::Authentication)?;
 
         let shared_secret = sha512(&verifier_key);
@@ -599,7 +584,7 @@ impl PairSetup {
             .ok_or(tlv::Error::Unknown)?;
         let accessory_pubkey_raw = sub_tlv
             .get(&(Type::PublicKey as u8))
-            .and_then(|v| key32_from_vec(v))
+            .and_then(|v| v.as_slice().try_into().ok())
             .ok_or(tlv::Error::Unknown)?;
         let signature = sub_tlv
             .get(&(Type::Signature as u8))

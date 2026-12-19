@@ -1,3 +1,4 @@
+mod byteswap;
 mod pcm_decoder;
 mod pcm_encoder;
 

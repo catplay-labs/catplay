@@ -253,7 +253,7 @@ plist_struct! {
     pub struct ScreenSenderStats {
         /// Bytes per second written to the screen socket over the last interval.
         pub tx_usage_avg: f64,
-        #[serde(rename = "encoderCurrentFPS")]
+        #[plist(rename = "encoderCurrentFPS")]
         pub encoder_current_fps: u32,
         pub sent_frames_avg: u32,
         pub queued_frames_avg: u32,

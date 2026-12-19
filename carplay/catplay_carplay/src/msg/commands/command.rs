@@ -1,8 +1,7 @@
 use std::str::FromStr;
 
 use bytes::BytesMut;
-use serde::ser::SerializeMap;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use catplay_plist::codec::{Builder, Decode, Encode, EncodeError, Error, Input, Mode, Parsed, encode::entry};
 
 use crate::{
     modes::ChangeModes,
@@ -11,9 +10,8 @@ use crate::{
         CommandHidSetInputMode, CommandIApSendMessage, CommandModesChanged, CommandRequestSiri, CommandRequestUI, CommandSetLimitedUI,
         CommandSetNightMode, CommandShowUI, CommandSuggestUI, CommandType, CommandUnduckAudio, CommandUpdateViewArea,
     },
-    rtsp_frame::RtspString,
 };
-use catplay_plist::{CachingSerializer, Dictionary, PlistResult, Value, from_bytes, from_value, to_writer_binary};
+use catplay_plist::{CachingSerializer, PlistError, PlistResult, to_writer_binary};
 
 use super::command_registry::CommandError;
 
@@ -72,121 +70,106 @@ impl Command {
         Ok(payload)
     }
 
-    pub fn deserialize(payload: &[u8]) -> Result<Command, CommandError> {
-        let command_type = from_bytes::<CommandRawTypeRef>(payload)
-            .map_err(|e| CommandError::InvalidPayload(e.into()))?
-            .command_type;
-
-        let Ok(_cmd_type) = CommandType::from_str(&command_type) else {
-            return Err(CommandError::UnknownCommand(command_type.into()));
+    pub fn deserialize(payload: &[u8]) -> Result<Self, CommandError> {
+        if payload.is_empty() {
+            return Err(CommandError::InvalidPayload(PlistError::Empty));
+        }
+        let doc = Parsed::parse(payload).map_err(invalid)?;
+        let root = doc.root();
+        let name = root
+            .required("type")
+            .and_then(Input::decode::<String>)
+            .map_err(invalid)?;
+        let Ok(kind) = CommandType::from_str(&name) else {
+            return Err(CommandError::UnknownCommand(name));
         };
-
-        from_bytes::<Command>(payload).map_err(|e| CommandError::FailedDeserialize(command_type.into(), e.into()))
+        Self::decode_body(root, kind).map_err(|e| CommandError::FailedDeserialize(name, PlistError::Decode(e.to_string())))
     }
 
-    pub fn deserialize_caching(payload: &[u8], serializer: &mut CachingSerializer) -> Result<Command, CommandError> {
-        let command_type = serializer
-            .deserialize::<CommandRawTypeRef>(payload)
-            .map_err(CommandError::InvalidPayload)?
-            .command_type;
+    pub fn deserialize_caching(payload: &[u8], _serializer: &mut CachingSerializer) -> Result<Self, CommandError> {
+        // Only encoding needs reusable scratch. Decoding borrows the document.
+        if !payload.is_empty() && !payload.starts_with(b"bplist00") {
+            return Err(CommandError::InvalidPayload(PlistError::Decode("expected binary plist".into())));
+        }
+        Self::deserialize(payload)
+    }
 
-        let Ok(_cmd_type) = CommandType::from_str(&command_type) else {
-            return Err(CommandError::UnknownCommand(command_type.into()));
+    fn decode_body(root: Input<'_>, cmd_type: CommandType) -> Result<Self, Error> {
+        // The envelope validates a unique type. Body fields historically
+        // passed through Dictionary, where later entries replace earlier ones.
+        let root = root.last_key_wins();
+        let params = if cmd_type == CommandType::HidSendReport {
+            root
+        } else {
+            root.get("params")?.unwrap_or_else(Input::empty_dict)
         };
-
-        serializer
-            .deserialize::<Command>(payload)
-            .map_err(|e| CommandError::FailedDeserialize(command_type.into(), e))
+        match cmd_type {
+            CommandType::DuckAudio => params.decode().map(Command::DuckAudio),
+            CommandType::UnduckAudio => params.decode().map(Command::UnduckAudio),
+            CommandType::DisableBluetooth => params.decode().map(Command::DisableBluetooth),
+            CommandType::ChangeModes => params.decode().map(Command::ChangeModes),
+            CommandType::ModesChanged => params.decode().map(Command::ModesChanged),
+            CommandType::ForceKeyFrame => params.decode().map(Command::ForceKeyFrame),
+            CommandType::HidSetInputMode => params.decode().map(Command::HidSetInputMode),
+            CommandType::RequestSiri => params.decode().map(Command::RequestSiri),
+            CommandType::RequestUI => params.decode().map(Command::RequestUI),
+            CommandType::SetNightMode => params.decode().map(Command::SetNightMode),
+            CommandType::SetLimitedUI => params.decode().map(Command::SetLimitedUI),
+            CommandType::ShowUI => params.decode().map(Command::ShowUI),
+            CommandType::SuggestUI => params.decode().map(Command::SuggestUI),
+            CommandType::UpdateViewArea => params.decode().map(Command::UpdateViewArea),
+            CommandType::ChangeMapZoomLevel => params.decode().map(Command::ChangeMapZoomLevel),
+            CommandType::IApSendMessage => params.decode().map(Command::IApSendMessage),
+            CommandType::HidSendReport => params.decode().map(Command::HidSendReport),
+        }
     }
 }
+fn invalid(e: Error) -> CommandError {
+    CommandError::InvalidPayload(PlistError::Decode(e.to_string()))
+}
 
-impl Serialize for Command {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("type", self.get_type().as_str())?;
+impl Encode for Command {
+    fn encode<B: Builder>(&self, b: &mut B, _: Mode) -> Result<Option<B::Item>, EncodeError> {
+        let mut map = b.begin_dict()?;
+        entry(b, &mut map, "type", self.get_type().as_str())?;
 
         match self {
             Command::HidSendReport(data) => {
                 // `hidSendReport` is flattened (no `params` envelope).
-                map.serialize_entry("hidReport", &data.hid_report)?;
+                entry(b, &mut map, "hidReport", &data.hid_report)?;
                 if let Some(timestamp) = data.timestamp {
-                    map.serialize_entry("timestamp", &timestamp)?;
+                    entry(b, &mut map, "timestamp", &timestamp)?;
                 }
-                map.serialize_entry("uuid", &data.uuid)?;
+                entry(b, &mut map, "uuid", &data.uuid)?;
             }
-            Command::DuckAudio(data) => map.serialize_entry("params", data)?,
-            Command::UnduckAudio(data) => map.serialize_entry("params", data)?,
-            Command::DisableBluetooth(data) => map.serialize_entry("params", data)?,
-            Command::ChangeModes(data) => map.serialize_entry("params", data)?,
-            Command::ModesChanged(data) => map.serialize_entry("params", data)?,
-            Command::ForceKeyFrame(data) => map.serialize_entry("params", data)?,
-            Command::HidSetInputMode(data) => map.serialize_entry("params", data)?,
-            Command::RequestSiri(data) => map.serialize_entry("params", data)?,
-            Command::RequestUI(data) => map.serialize_entry("params", data)?,
-            Command::SetNightMode(data) => map.serialize_entry("params", data)?,
-            Command::SetLimitedUI(data) => map.serialize_entry("params", data)?,
-            Command::ShowUI(data) => map.serialize_entry("params", data)?,
-            Command::SuggestUI(data) => map.serialize_entry("params", data)?,
-            Command::UpdateViewArea(data) => map.serialize_entry("params", data)?,
-            Command::ChangeMapZoomLevel(data) => map.serialize_entry("params", data)?,
-            Command::IApSendMessage(data) => map.serialize_entry("params", data)?,
+            Command::DuckAudio(data) => entry(b, &mut map, "params", data)?,
+            Command::UnduckAudio(data) => entry(b, &mut map, "params", data)?,
+            Command::DisableBluetooth(data) => entry(b, &mut map, "params", data)?,
+            Command::ChangeModes(data) => entry(b, &mut map, "params", data)?,
+            Command::ModesChanged(data) => entry(b, &mut map, "params", data)?,
+            Command::ForceKeyFrame(data) => entry(b, &mut map, "params", data)?,
+            Command::HidSetInputMode(data) => entry(b, &mut map, "params", data)?,
+            Command::RequestSiri(data) => entry(b, &mut map, "params", data)?,
+            Command::RequestUI(data) => entry(b, &mut map, "params", data)?,
+            Command::SetNightMode(data) => entry(b, &mut map, "params", data)?,
+            Command::SetLimitedUI(data) => entry(b, &mut map, "params", data)?,
+            Command::ShowUI(data) => entry(b, &mut map, "params", data)?,
+            Command::SuggestUI(data) => entry(b, &mut map, "params", data)?,
+            Command::UpdateViewArea(data) => entry(b, &mut map, "params", data)?,
+            Command::ChangeMapZoomLevel(data) => entry(b, &mut map, "params", data)?,
+            Command::IApSendMessage(data) => entry(b, &mut map, "params", data)?,
         }
 
-        map.end()
+        b.end(map).map(Some)
     }
 }
 
-impl<'de> Deserialize<'de> for Command {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let mut map = <Dictionary as Deserialize>::deserialize(deserializer)?;
-
-        let Some(command_type_val) = map.remove("type") else {
-            return Err(serde::de::Error::missing_field("type"));
-        };
-        let command_type: String = from_value(&command_type_val).map_err(serde::de::Error::custom)?;
-        let cmd_type = CommandType::from_str(&command_type)
-            .map_err(|_| serde::de::Error::custom(format!("unknown AirPlay command type: {command_type}")))?;
-
-        let from_nested = |map: &mut Dictionary| -> Result<Value, D::Error> {
-            Ok(map
-                .remove("params")
-                .unwrap_or_else(|| Value::Dictionary(Dictionary::new())))
-        };
-        let from_flat = |map: Dictionary| -> Value { Value::Dictionary(map) };
-
-        match cmd_type {
-            CommandType::DuckAudio => from_value(&from_nested(&mut map)?).map(Command::DuckAudio),
-            CommandType::UnduckAudio => from_value(&from_nested(&mut map)?).map(Command::UnduckAudio),
-            CommandType::DisableBluetooth => from_value(&from_nested(&mut map)?).map(Command::DisableBluetooth),
-            CommandType::ChangeModes => from_value(&from_nested(&mut map)?).map(Command::ChangeModes),
-            CommandType::ModesChanged => from_value(&from_nested(&mut map)?).map(Command::ModesChanged),
-            CommandType::ForceKeyFrame => from_value(&from_nested(&mut map)?).map(Command::ForceKeyFrame),
-            CommandType::HidSetInputMode => from_value(&from_nested(&mut map)?).map(Command::HidSetInputMode),
-            CommandType::RequestSiri => from_value(&from_nested(&mut map)?).map(Command::RequestSiri),
-            CommandType::RequestUI => from_value(&from_nested(&mut map)?).map(Command::RequestUI),
-            CommandType::SetNightMode => from_value(&from_nested(&mut map)?).map(Command::SetNightMode),
-            CommandType::SetLimitedUI => from_value(&from_nested(&mut map)?).map(Command::SetLimitedUI),
-            CommandType::ShowUI => from_value(&from_nested(&mut map)?).map(Command::ShowUI),
-            CommandType::SuggestUI => from_value(&from_nested(&mut map)?).map(Command::SuggestUI),
-            CommandType::UpdateViewArea => from_value(&from_nested(&mut map)?).map(Command::UpdateViewArea),
-            CommandType::ChangeMapZoomLevel => from_value(&from_nested(&mut map)?).map(Command::ChangeMapZoomLevel),
-            CommandType::IApSendMessage => from_value(&from_nested(&mut map)?).map(Command::IApSendMessage),
-            CommandType::HidSendReport => from_value(&from_flat(map)).map(Command::HidSendReport),
-        }
-        .map_err(serde::de::Error::custom)
+impl<'a> Decode<'a> for Command {
+    fn decode(root: Input<'a>) -> Result<Self, Error> {
+        let name = root.required("type")?.decode::<String>()?;
+        let kind = CommandType::from_str(&name).map_err(|_| Error::Message(format!("unknown AirPlay command type: {name}")))?;
+        Self::decode_body(root, kind)
     }
-}
-
-#[derive(Deserialize)]
-struct CommandRawTypeRef {
-    #[serde(rename = "type")]
-    command_type: RtspString,
 }
 
 #[cfg(test)]

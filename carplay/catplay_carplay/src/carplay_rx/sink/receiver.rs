@@ -4,7 +4,7 @@ use catplay_hap::{HomekitStorage, HomekitStorageRef};
 
 use catplay_iap2_client::{CsmRemote, tokio::AsyncClient};
 use catplay_mfi::MfiDevice;
-use catplay_plist::CachingSerializer;
+use catplay_plist::{CachingSerializer, plist_enum_untagged, plist_struct};
 use catplay_tokio::{TcpHelper, UdpHelper};
 use catplay_util::{AsyncShutdown, EventReconciler, EventSink, EventSleeper, futures_xordered::FuturesUnordered, mpsc, spawn_fork};
 use futures::future::BoxFuture;
@@ -191,16 +191,19 @@ impl Streams {
     }
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-struct ReceiverSetupResponse {
-    streams: Vec<ReceiverStreamResponse>,
+plist_struct! {
+    struct ReceiverSetupResponse {
+        streams: Vec<ReceiverStreamResponse>,
+    }
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(untagged)]
-enum ReceiverStreamResponse {
-    Media(StreamDescriptionResponse),
-    Data(StreamDescriptionDataResponse),
+plist_enum_untagged! {
+    enum ReceiverStreamResponse {
+        Media(StreamDescriptionResponse),
+        Data(StreamDescriptionDataResponse),
+        #[default]
+        Invalid,
+    }
 }
 
 #[async_trait]

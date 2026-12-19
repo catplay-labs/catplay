@@ -1,0 +1,6 @@
+[package]
+name = "catplay_aac"
+version = "0.1.0"
+edition = "2024"
+description = "Native no_std fixed-point AAC-LC and AAC-ELD port"
+publish = false

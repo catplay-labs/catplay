@@ -63,8 +63,8 @@ pub enum PairingErrorTx {
     #[error("Unexpected I/O error during HomeKit storage flush: {0}")]
     Homekit(#[from] HomekitStorageError),
 
-    #[error("Unknown Ring crypto error")]
-    Ring,
+    #[error("PairVerify key generation failed: {0}")]
+    PairVerifyKey(#[from] catplay_hap::Curve25519Error),
 }
 
 impl From<String> for PairingErrorTx {
@@ -253,7 +253,7 @@ impl PairingHelperTx {
         let deadline = start + Self::PAIR_VERIFY_TIMEOUT;
 
         let task = async move {
-            let (controller, payload_m1) = PairVerify::client().map_err(|_| PairingErrorTx::Ring)?;
+            let (controller, payload_m1) = PairVerify::client()?;
             let (controller, payload_m3) = self
                 .pair_verify_once(controller, self.homekit.clone(), &payload_m1, deadline)
                 .await?;

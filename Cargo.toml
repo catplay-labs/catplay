@@ -24,13 +24,22 @@ members = [
     "core/catplay_reflect",
     "core/catplay_lingo",
     "core/catplay_plist",
+    "core/catplay_plist_macros",
 
     "c2a/catplay_c2a",
+    "c2a/catplay_cache",
+    "c2a/catplay_encoder",
+    "c2a/catplay_decoder",
     "c2a/catplay_fb",
+    "c2a/catplay_jpeg",
+    "c2a/catplay_intra",
     "c2a/catplay_raster",
+    "c2a/catplay_yuv",
 
     "carplay/catplay_carplay",
     "carplay/catplay_audio",
+    "carplay/catplay_aac",
+    "carplay/catplay_opus",
     "carplay/catplay_hid",
     "carplay/catplay_fairplay",
     "carplay/catplay_ring",
@@ -56,7 +65,7 @@ libc = { git = "https://github.com/rust-lang/libc", rev = "a1fcda25057b609984288
 
 [profile.release]
 opt-level = "s"   # z
-lto = true
+lto = "fat"
 codegen-units = 1
 
 # [profile.release]
@@ -75,11 +84,32 @@ codegen-units = 1
 [profile.release.package.catplay_hap]
 opt-level = 3
 
+[profile.release.package.catplay_fb]
+opt-level = 3
+
+[profile.release.package.catplay_intra]
+opt-level = 3
+
+[profile.release.package.catplay_yuv]
+opt-level = 3
+
 [profile.release.package.fdk-aac-sys]
 opt-level = 3
 
+[profile.release.package.catplay_jpeg]
+opt-level = 3
+
+[profile.release.package.catplay_aac]
+opt-level = 3
+
+[profile.release.package.catplay_opus]
+opt-level = 3
+
+[profile.release.package.catplay_audio]
+opt-level = 3
+
 # The P2L recipe selects z; retain the previous s level on media, transport,
-# UI, scheduling, and crypto paths. Keep the existing HAP/FDK opt-level 3 above.
+# UI, scheduling, and crypto paths. Keep the existing HAP/FDK/media opt-level 3 above.
 
 [profile.release.package.catplay_c2a]
 opt-level = "s"
@@ -92,12 +122,6 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.catplay_carplay_rx_gadget]
-opt-level = "s"
-
-[profile.release.package.catplay_audio]
-opt-level = "s"
-
-[profile.release.package.catplay_fb]
 opt-level = "s"
 
 [profile.release.package.catplay_raster]
@@ -116,9 +140,6 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.tokio]
-opt-level = "s"
-
-[profile.release.package.yuv]
 opt-level = "s"
 
 [profile.release.package.ring]

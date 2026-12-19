@@ -1,0 +1,9 @@
+[package]
+name = "catplay_opus"
+version = "0.2.0"
+edition = "2024"
+description = "Native no_std fixed-point mono Opus encoder and decoder"
+publish = false
+
+[lib]
+path = "src/lib.rs"

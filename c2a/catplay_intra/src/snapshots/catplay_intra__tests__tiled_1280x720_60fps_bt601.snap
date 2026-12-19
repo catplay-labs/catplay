@@ -1,0 +1,6 @@
+---
+source: c2a/catplay_intra/src/tests.rs
+expression: png.into_inner()
+extension: png
+snapshot_kind: binary
+---

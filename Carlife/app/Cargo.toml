@@ -8,7 +8,7 @@ autotests = false
 static-native = ["dep:dbus", "dep:libusb1-sys"]
 
 [dependencies]
-catplay_fb = { path = "../../c2a/catplay_fb", default-features = false, features = ["x264"] }
+catplay_fb = { path = "../../c2a/catplay_fb", default-features = false }
 ab_glyph = "0.2.32"
 dbus = { version = "0.9.9", optional = true, features = ["vendored"] }
 libusb1-sys = { version = "0.7.0", optional = true, features = ["vendored"] }
@@ -23,7 +23,7 @@ lycarplay_config = { path = "../device-config" }
 lycarplay_web = { path = "../device-web" }
 catplay_util = { path = "../../core/catplay_util" }
 catplay_mfi = { path = "../../core/catplay_mfi" }
-catplay_hap = { path = "../../core/catplay_hap", default-features = false, features = ["std", "fast_chacha", "carplay_pair_setup_cache"] }
+catplay_hap = { path = "../../core/catplay_hap", default-features = false, features = ["std", "carplay_pair_setup_cache"] }
 catplay_csm = { path = "../../core/catplay_csm" }
 catplay_iap2_client = { path = "../../async/catplay_iap2_client" }
 catplay_bt = { path = "../../bluetooth/catplay_bt" }
@@ -43,6 +43,8 @@ tokio = { version = "1.48.0", features = ["rt", "macros", "sync", "time", "net",
 tracing = { version = "0.1.44", features = ["log"] }
 
 [dev-dependencies]
+catplay_fb = { path = "../../c2a/catplay_fb", features = ["export"] }
+catplay_plist = { path = "../../core/catplay_plist" }
 catplay_tokio = { path = "../../async/catplay_tokio" }
 ring = "0.17.14"
 

@@ -1,11 +1,12 @@
-#![cfg(feature = "serde")]
+#![cfg(feature = "codec")]
 
 use catplay_plist::{
     Date, Dictionary, Value, from_bytes, from_value, from_xml_bytes, plist_bitflags, to_value, to_writer_binary, to_writer_xml,
 };
-use serde::{Deserialize, Serialize};
+use catplay_plist::{Decode, Encode, Input, codec::Plist};
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Plist)]
+#[plist(external)]
 enum OptionalVariant {
     X(Option<u64>),
 }
@@ -16,7 +17,7 @@ fn dict(key: &str, value: Value) -> Value {
 
 fn check_representation<T>(value: &T, expected: Value)
 where
-    T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    T: Encode + catplay_plist::Owned + PartialEq + std::fmt::Debug,
 {
     let mut bytes = Vec::new();
     to_writer_binary(&mut bytes, &expected).unwrap();
@@ -40,7 +41,7 @@ fn enum_option_preserves_parent_context() {
     );
     let map = std::collections::BTreeMap::from([("entry".to_owned(), OptionalVariant::X(Some(42)))]);
     check_representation(&map, dict("entry", dict("X", dict("Some", 42u64.into()))));
-    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[derive(Debug, PartialEq, Default, Plist)]
     struct Field {
         entry: Option<OptionalVariant>,
     }
@@ -71,7 +72,7 @@ fn fixed_sequences_reject_trailing_elements_in_binary_value_and_xml() {
 fn value_and_xml_preserve_nanosecond_dates() {
     let date = Date::from_xml_format("2026-09-24T12:34:56.123456789Z").unwrap();
     // Exercise nesting and the public Date serializer as well as Value itself.
-    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    #[derive(Default, Plist, Debug, PartialEq)]
     struct Dated {
         dates: Vec<Date>,
     }
@@ -86,20 +87,17 @@ fn value_and_xml_preserve_nanosecond_dates() {
 
 #[derive(Debug)]
 struct FirstEntry;
-impl<'de> Deserialize<'de> for FirstEntry {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = FirstEntry;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a dictionary")
+impl<'a> Decode<'a> for FirstEntry {
+    fn decode(input: Input<'a>) -> Result<Self, catplay_plist::codec::Error> {
+        let mut seen = false;
+        input.entries(|_, v| {
+            if seen {
+                return Err(catplay_plist::codec::Error::TrailingElements);
             }
-            fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<FirstEntry, M::Error> {
-                let _: Option<(String, u64)> = map.next_entry()?;
-                Ok(FirstEntry)
-            }
-        }
-        deserializer.deserialize_map(Visitor)
+            seen = true;
+            v.decode::<u64>().map(drop)
+        })?;
+        Ok(Self)
     }
 }
 
@@ -110,8 +108,8 @@ fn map_visitors_must_consume_all_entries() {
     to_writer_binary(&mut bytes, &value).unwrap();
     assert!(from_bytes::<FirstEntry>(&bytes).is_err());
     assert!(from_value::<FirstEntry>(&value).is_err());
-    // Normal derived structs still consume unknown fields through IgnoredAny.
-    #[derive(Deserialize)]
+    // Normal derived structs still consume unknown fields without decoding them.
+    #[derive(Default, Plist)]
     struct Known {
         one: u64,
     }
@@ -128,12 +126,12 @@ fn legacy_u64_audio_format_adapter_truncates_wide_flags() {
         }
     }
 
-    #[derive(Debug, PartialEq, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase")]
+    #[derive(Debug, PartialEq, Default, Plist)]
+
     struct AudioFormatFields {
-        #[serde(with = "catplay_plist::downcast_enum_to_legacy_u64")]
+        #[plist(with = "catplay_plist::downcast_enum_to_legacy_u64")]
         audio_format: AudioFormat,
-        #[serde(
+        #[plist(
             default,
             with = "catplay_plist::downcast_enum_to_legacy_u64::option",
             skip_serializing_if = "Option::is_none"

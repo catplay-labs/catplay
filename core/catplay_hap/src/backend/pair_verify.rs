@@ -1,14 +1,12 @@
 use alloc::{str, string::ToString, vec, vec::Vec};
 
 use log::debug;
-use ring::agreement::{EphemeralPrivateKey, PublicKey};
 use uuid::Uuid;
 
 use crate::{
     backend::hkdf::hkdf_extract_and_expand,
-    cipher::{HomeKitChaChaNonce, HomeKitCipher},
-    key32_from_vec,
-    ring_util::{create_ed25519_pubkey, create_x25519_key_ephermal, create_x25519_pubkey, x25519_agree_ephermal},
+    chacha::{HomeKitChaChaNonce, HomeKitCipher},
+    curve25519::{Curve25519Error, EphemeralPrivateKey, PublicKey, create_ed25519_pubkey},
     storage::HomekitStorage,
     tlv::{TlvContainer, Value},
 };
@@ -28,8 +26,8 @@ enum StepNumber {
 #[derive(Debug)]
 pub enum PairVerify {
     Start {
-        ephermal_pub: PublicKey,
-        ephermal: EphemeralPrivateKey,
+        ephemeral_pub: PublicKey,
+        ephemeral: EphemeralPrivateKey,
     },
 
     Verify {
@@ -40,8 +38,8 @@ pub enum PairVerify {
     },
 
     StartController {
-        ephermal_pub: PublicKey,
-        ephermal: EphemeralPrivateKey,
+        ephemeral_pub: PublicKey,
+        ephemeral: EphemeralPrivateKey,
     },
 
     VerifyController {
@@ -60,19 +58,19 @@ pub enum PairVerify {
 }
 
 impl PairVerify {
-    pub fn client() -> Result<(Self, Vec<u8>), ring::error::Unspecified> {
-        let ephermal = create_x25519_key_ephermal()?;
-        let ephermal_pub = ephermal.compute_public_key()?;
-        let payload = Self::start(ephermal_pub.as_ref().to_vec());
+    pub fn client() -> Result<(Self, Vec<u8>), Curve25519Error> {
+        let ephemeral = EphemeralPrivateKey::generate()?;
+        let ephemeral_pub = ephemeral.compute_public_key();
+        let payload = Self::start(ephemeral_pub.as_ref().to_vec());
 
-        Ok((PairVerify::StartController { ephermal, ephermal_pub }, payload))
+        Ok((PairVerify::StartController { ephemeral, ephemeral_pub }, payload))
     }
 
-    pub fn server() -> Result<Self, ring::error::Unspecified> {
-        let ephermal = create_x25519_key_ephermal()?;
-        let ephermal_pub = ephermal.compute_public_key()?;
+    pub fn server() -> Result<Self, Curve25519Error> {
+        let ephemeral = EphemeralPrivateKey::generate()?;
+        let ephemeral_pub = ephemeral.compute_public_key();
 
-        Ok(PairVerify::Start { ephermal_pub, ephermal })
+        Ok(PairVerify::Start { ephemeral_pub, ephemeral })
     }
 }
 
@@ -97,8 +95,8 @@ impl PairVerify {
         };
 
         let ret = match self {
-            PairVerify::Start { ephermal_pub, ephermal } => Self::handle_m1(homekit, ephermal_pub, ephermal, decoded),
-            PairVerify::StartController { ephermal_pub, ephermal } => Self::handle_m2(homekit, ephermal_pub, ephermal, decoded),
+            PairVerify::Start { ephemeral_pub, ephemeral } => Self::handle_m1(homekit, ephemeral_pub, ephemeral, decoded),
+            PairVerify::StartController { ephemeral_pub, ephemeral } => Self::handle_m2(homekit, ephemeral_pub, ephemeral, decoded),
 
             PairVerify::VerifyController {
                 a_pub,
@@ -138,15 +136,16 @@ impl PairVerify {
 
         let a_pub_bytes = decoded
             .get(&(Type::PublicKey as u8))
-            .and_then(|v| key32_from_vec(v))
+            .and_then(|v| v.as_slice().try_into().ok())
             .ok_or(tlv::Error::Unknown)?;
-        let a_pub = create_x25519_pubkey(&a_pub_bytes);
 
-        let shared_secret = x25519_agree_ephermal(b, &a_pub).map_err(|_| tlv::Error::Authentication)?;
+        let shared_secret = b
+            .agree(&a_pub_bytes)
+            .map_err(|_| tlv::Error::Authentication)?;
 
         let device_id = homekit.device_id().to_string();
 
-        let accessory_info = [b_pub.as_ref(), device_id.as_bytes(), a_pub.bytes()].concat();
+        let accessory_info = [b_pub.as_ref(), device_id.as_bytes(), &a_pub_bytes].concat();
         let accessory_signature = homekit.device_ed25519_keypair().sign(&accessory_info);
 
         let mut encoded_sub_tlv = vec![
@@ -166,10 +165,11 @@ impl PairVerify {
         encoded_sub_tlv.extend_from_slice(&tag);
 
         debug!("pair verify M2: sending verify start response");
+        let public_key = Value::PublicKey(b_pub.as_ref().to_vec());
 
         Ok((
             PairVerify::VerifyController {
-                b_pub: b_pub.clone(),
+                b_pub,
                 a_pub: a_pub_bytes,
                 shared_secret,
 
@@ -177,7 +177,7 @@ impl PairVerify {
             },
             vec![
                 Value::State(StepNumber::StartRes as u8),
-                Value::PublicKey(b_pub.as_ref().to_vec()),
+                public_key,
                 Value::EncryptedData(encoded_sub_tlv),
             ],
         ))
@@ -251,16 +251,17 @@ impl PairVerify {
 
         let b_pub_bytes = decoded
             .get(&(Type::PublicKey as u8))
-            .and_then(|v| key32_from_vec(v))
+            .and_then(|v| v.as_slice().try_into().ok())
             .ok_or(tlv::Error::Unknown)?;
-        let b_pub = create_x25519_pubkey(&b_pub_bytes);
         let mut encrypted = decoded
             .remove(&(Type::EncryptedData as u8))
             .ok_or(tlv::Error::Unknown)?;
 
         let controller_id = homekit.device_id().to_string();
 
-        let shared_secret = x25519_agree_ephermal(a, &b_pub).map_err(|_| tlv::Error::Authentication)?;
+        let shared_secret = a
+            .agree(&b_pub_bytes)
+            .map_err(|_| tlv::Error::Authentication)?;
         let session_key = hkdf_extract_and_expand(b"Pair-Verify-Encrypt-Salt", &shared_secret, b"Pair-Verify-Encrypt-Info")?;
 
         let nonce = Self::cipher_nonce(b"PV-Msg02");
@@ -279,7 +280,7 @@ impl PairVerify {
             .get(&(Type::Signature as u8))
             .ok_or(tlv::Error::Unknown)?;
 
-        let accessory_info = [b_pub.as_ref(), accessory_id, a_pub.as_ref()].concat();
+        let accessory_info = [b_pub_bytes.as_slice(), accessory_id, a_pub.as_ref()].concat();
         let accessory_uuid = Uuid::parse_str(str::from_utf8(accessory_id)?)?;
         let accessory_pubkey = homekit
             .find_paired_by_id(&accessory_uuid)
@@ -289,7 +290,7 @@ impl PairVerify {
             .verify(&accessory_info, accessory_signature)
             .map_err(|_| tlv::Error::Authentication)?;
 
-        let controller_info = [a_pub.as_ref(), controller_id.as_bytes(), b_pub.bytes()].concat();
+        let controller_info = [a_pub.as_ref(), controller_id.as_bytes(), &b_pub_bytes].concat();
         let controller_signature = homekit.device_ed25519_keypair().sign(&controller_info);
 
         let mut sub_tlv = vec![
@@ -335,7 +336,6 @@ mod tests {
     use std::panic;
 
     use catplay_tracing::logger::setup_test_logger;
-    use ring::signature::KeyPair;
 
     use super::*;
     use crate::storage::HomekitStorageFile;
