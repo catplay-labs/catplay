@@ -8,6 +8,8 @@
 - `/carlife/`：手机→盒子、盒子→HU 两张状态卡，音频/麦克风计数，按键/触控、高级音频与 USB/TCP 参数，CH4/CH5、HUD、主动 5 秒 CH5 录音。使用现有 `/carlife/api/status`、`/carlife/api/config` 与 `/carlife/api/diag/{ch4_ch5_duplex,test_hud,record_ch5.wav}`。保留完整配置提交语义，但只编辑 CarLife 参数；配对目录只读，密码和网络字段不展示。系统诊断链接统一指向系统页，不请求旧应用诊断包或恢复接口。
 - `/system/diagnostics/`：普通/详细临时采集、停止、时间点标记、系统诊断包下载；来源缺失与截断、最近关键错误、折叠原始日志。使用 `/system/api/diagnostics/{status,start,stop,mark,bundle.tar.gz}` 与 `/system/api/logs?source=app|kernel|system`。
 
+系统页通过 `POST /system/api/wifi-password` 提交 `password`，保存成功后清空两次输入，下次启动设备生效。系统和 CarLife 配置接口均不回显密码。提交其他 CarLife 参数时省略密码会保留原值。
+
 所有 POST 带 `X-P2L-Control: 1` 和 JSON 请求体。普通请求超时 6 秒，系统操作提交 12 秒、硬件测试 16 秒、文件下载 30 秒，超时覆盖响应体读取。前端只向同源接口请求数据。
 
 CarLife 页的音频测试共用 `POST /carlife/api/diag/ch4_ch5_duplex`。`{}` 保留原双向测试。`mode` 为 `media_mic` 时，同时测试 CH3 媒体和 CH5 麦克风。各阶段的 `last_pcm_ms` 从本阶段开始计时，无包时为空。写出包数和麦克风 RMS 都无法确认车机是否播放了测试音。

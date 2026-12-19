@@ -174,7 +174,7 @@
     restart: '重启主程序？手机与车机连接会暂时中断。',
     reboot: '软件重启设备？连接会暂时中断，请在重新连接热点后确认结果。',
     'reset-app': '恢复 CarLife 默认参数？建议先下载诊断包。主程序会安全停止；保留系统名称、网络、配对和日志。',
-    'factory-reset': '恢复出厂设置并软件重启？请先下载诊断包。将清除用户配置、配对、重连记录和日志；保留固定 ID、MAC、当前固件、校准与认证材料。'
+    'factory-reset': '恢复出厂设置并软件重启？请先下载诊断包。将恢复默认热点密码，清除用户配置、配对、重连记录和日志；保留固定 ID、MAC、当前固件、校准与认证材料。'
   };
   async function systemAction(action) {
     if (systemBusy || !systemOnline) return;
@@ -198,6 +198,34 @@
     });
   }
   for (const button of doc.querySelectorAll('[data-system-action]')) button.addEventListener('click', () => systemAction(button.dataset.systemAction));
+  if (byId('wifi-form')) {
+    const input = byId('wifi-password'), confirm = byId('wifi-confirm');
+    for (const field of [input, confirm]) field.addEventListener('input', () => {
+      input.setCustomValidity(''); confirm.setCustomValidity('');
+    });
+    byId('wifi-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (systemBusy || !systemOnline) return;
+      const password = input.value;
+      if (!/^[\x20-\x7e]{8,63}$/.test(password) || !password.trim()) {
+        input.setCustomValidity('请输入 8–63 个可打印 ASCII 字符，不能全为空格。');
+        input.reportValidity();
+        return;
+      }
+      if (password !== confirm.value) {
+        confirm.setCustomValidity('两次输入的密码不一致。');
+        confirm.reportValidity();
+        return;
+      }
+      systemBusy = true; gates(); notice('正在保存热点密码…', 'warn');
+      try {
+        await request('/system/api/wifi-password', {password});
+        input.value = confirm.value = '';
+        notice('热点密码已保存。下次启动设备后，请用新密码重新连接 Wi-Fi。');
+      } catch (error) { failure('保存热点密码失败', error); }
+      finally { systemBusy = false; gates(); }
+    });
+  }
   if (byId('name-form')) {
     byId('device-name').addEventListener('input', () => { byId('device-name').dataset.edited = '1'; byId('device-name').setCustomValidity(''); });
     byId('name-form').addEventListener('submit', async event => {

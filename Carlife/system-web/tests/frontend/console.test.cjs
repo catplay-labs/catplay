@@ -208,6 +208,46 @@ test('actual name form rejects Unicode and sends exact valid ASCII without chang
   input.value=' My Car ';await form.handlers.submit({preventDefault(){}});
   assert.equal(JSON.parse(harness.calls[1][1].body).name,' My Car ');assert.equal(harness.doc.getElementById('current-name').textContent,'LynxAir-TEST');assert.match(harness.doc.getElementById('name-pending').textContent,/下次启动/);
 });
+test('Wi-Fi change checks both fields and saves exactly once without rebooting',async()=> {
+  let finish;
+  const h=pageHarness('system',async(url,options)=>options.method==='POST'
+    ? new Promise(resolve=>{finish=resolve;}) : reply({...systemStatus,app:{state:'stopped'}}));
+  await h.settle();
+  const field=h.doc.getElementById('wifi-password'), confirm=h.doc.getElementById('wifi-confirm');
+  const submit=()=>h.doc.getElementById('wifi-form').handlers.submit({preventDefault(){}});
+  assert.equal(field.type,'password'); assert.equal(confirm.type,'password');
+  // Preserve overlong pastes for validation instead of silently truncating both fields.
+  assert.equal(field.hasAttribute('maxlength'),false); assert.equal(confirm.hasAttribute('maxlength'),false);
+  assert.equal(field.disabled,false); assert.equal(field.value,'');
+  for (const invalid of ['1234567',' '.repeat(8),'中文测试密码','abc\n12345','A'.repeat(64)]) {
+    field.value=confirm.value=invalid; field.handlers.input(); await submit();
+    assert.match(field.validity,/ASCII/);
+  }
+  const password=' A#="\\$ ';
+  field.value=password; field.handlers.input(); await submit();
+  assert.match(confirm.validity,/不一致/);
+  assert.equal(h.calls.length,1);
+  confirm.value=password; confirm.handlers.input();
+  const saving=submit(); await submit();
+  assert.equal(field.disabled,true); assert.equal(h.calls.length,2);
+  assert.equal(h.calls[1][0],'/system/api/wifi-password');
+  assert.deepEqual(JSON.parse(h.calls[1][1].body),{password});
+  finish(reply({ok:true})); await saving;
+  assert.equal(field.value,''); assert.equal(confirm.value,''); assert.equal(field.disabled,false);
+  assert.equal(h.calls.length,2);
+  assert.match(h.doc.getElementById('notice').textContent,/下次启动设备/);
+});
+test('failed Wi-Fi change keeps the inputs available for retry',async()=> {
+  const h=pageHarness('system',async(url,options)=>options.method==='POST'?reply('save failed',503):reply(systemStatus));
+  await h.settle();
+  const field=h.doc.getElementById('wifi-password');
+  field.value=h.doc.getElementById('wifi-confirm').value='private-sentinel';
+  await h.doc.getElementById('wifi-form').handlers.submit({preventDefault(){}});
+  const notice=h.doc.getElementById('notice').textContent;
+  assert.match(notice,/保存热点密码失败/); assert.doesNotMatch(notice,/private-sentinel/);
+  assert.equal(field.disabled,false); assert.equal(field.value,'private-sentinel');
+  assert.equal(h.errors.length,1);
+});
 test('202 collection start prevents duplicates and confirms actual active status before success',async()=> {
   let posted=false;
   const harness=pageHarness('diagnostics',async (url,options)=>{

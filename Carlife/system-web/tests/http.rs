@@ -185,6 +185,44 @@ fn absent_app_keeps_pages_status_logs_and_valid_archive_available() {
     );
 }
 #[test]
+fn wifi_password_is_write_only_and_reaches_the_device_on_stdin() {
+    let fixture = Fixture::new(None);
+    let path = "/system/api/wifi-password";
+    let input = fixture.root.join("device.stdin");
+    let password = "  A#=\"\\$ ";
+    let update = json!({"password":password});
+    assert_eq!(request(fixture.address, "POST", path, Some(update.clone()), false).0, 403);
+    assert_eq!(fixture.get(path).0, 404);
+    for value in [
+        json!(null),
+        json!(12345678),
+        json!("short!!"),
+        json!("        "),
+        json!("a".repeat(64)),
+        json!("12345678\n"),
+        json!("中文密码"),
+    ] {
+        assert_eq!(fixture.post(path, json!({"password":value})).0, 400);
+    }
+    assert!(!input.exists());
+    for valid in [password, "12345678", &"x".repeat(63)] {
+        let (status, body) = fixture.post(path, json!({"password":valid}));
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"ok":true}));
+        assert_eq!(fs::read(&input).unwrap(), valid.as_bytes());
+    }
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("device.args")).unwrap(),
+        "set-wifi-password\n".repeat(3)
+    );
+    fs::write(fixture.root.join("device.reject"), "").unwrap();
+    let (status, body) = fixture.post(path, update);
+    assert_eq!(status, 503);
+    assert!(!String::from_utf8(body).unwrap().contains(password));
+    assert!(!fixture.root.join("reboot.called").exists());
+}
+
+#[test]
 fn controlled_posts_validate_input_and_propagate_name_helper_errors() {
     let fixture = Fixture::new(None);
     assert_eq!(

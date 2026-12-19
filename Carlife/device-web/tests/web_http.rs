@@ -332,7 +332,9 @@ async fn siri_channel_is_saved_independently_and_applied_only_after_reload() {
         assert_eq!(status(&rejected), 400);
         assert_eq!(value(&exchange(server.clone(), get).await), desired);
         let loaded = Config::load(&path, false).unwrap();
-        assert_eq!(serde_json::to_value(&loaded).unwrap(), desired);
+        let mut expected = desired;
+        expected["password"] = json!(Config::default().password);
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), expected);
 
         server = state(path.clone()).0;
         Arc::get_mut(&mut server).unwrap().applied_config = loaded.clone();
@@ -656,6 +658,22 @@ async fn static_pages_and_system_archives_are_not_served_by_the_application() {
     }
     let response = exchange(state, request("GET", "/carlife/api/status", None)).await;
     assert_eq!(status(&response), 200);
+}
+
+#[tokio::test]
+async fn carlife_settings_do_not_echo_or_reset_the_saved_wifi_password() {
+    let dir = TempDir::new();
+    let (state, _, _) = state(dir.0.join("config.toml"));
+    let password = "private-wifi-sentinel";
+    state.config.write().unwrap().password = password.into();
+    let mut desired = value(&exchange(state.clone(), request("GET", "/carlife/api/config", None)).await);
+    assert!(desired.get("password").is_none());
+    desired["siri_reply_channel"] = json!("ch4");
+    let saved = exchange(state.clone(), request("POST", "/carlife/api/config", Some(&desired))).await;
+    assert_eq!(status(&saved), 200);
+    assert_eq!(value(&saved)["config"], desired);
+    assert!(!value(&saved).to_string().contains(password));
+    assert_eq!(Config::load(&state.config_path, false).unwrap().password, password);
 }
 
 #[tokio::test]

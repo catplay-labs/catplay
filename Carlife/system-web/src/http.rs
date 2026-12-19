@@ -438,6 +438,23 @@ fn route(state: &Arc<State>, request: &Request) -> Response {
             }
             helper_result(helper::json(&state.config.device_helper, &["set-name", name], &state.config), 200)
         }
+        "/system/api/wifi-password" => {
+            let Some(password) = body.get("password").and_then(Value::as_str) else {
+                return Response::error(400, "password must be a string");
+            };
+            if !(8..=63).contains(&password.len()) || !password.bytes().all(|b| (0x20..=0x7e).contains(&b)) || password.trim().is_empty() {
+                return Response::error(400, "password must contain 8–63 printable ASCII bytes and not be blank");
+            }
+            helper_result(
+                helper::json_timeout(
+                    &state.config.device_helper,
+                    &["set-wifi-password"],
+                    state.config.helper_timeout,
+                    Some(password.as_bytes()),
+                ),
+                200,
+            )
+        }
         "/system/api/app/start" | "/system/api/app/stop" | "/system/api/app/restart" => helper_result(
             helper::json(
                 &state.config.app_helper,
@@ -452,7 +469,7 @@ fn route(state: &Arc<State>, request: &Request) -> Response {
             }
             if path.ends_with("reset-app") {
                 return helper_result(
-                    helper::json_timeout(&state.config.device_helper, &["reset-app"], Duration::from_secs(15)),
+                    helper::json_timeout(&state.config.device_helper, &["reset-app"], Duration::from_secs(15), None),
                     202,
                 );
             }
