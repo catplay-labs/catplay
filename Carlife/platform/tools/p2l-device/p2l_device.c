@@ -28,6 +28,7 @@
 #define SYSTEM P2L_ROOT "/persist/system"
 #define APP P2L_ROOT "/usr/sbin/p2l-app"
 #define LIMIT 65536
+#define WIFI_PASSWORD_MAX 63
 
 static void die(const char *format, ...) {
     va_list args;
@@ -69,6 +70,19 @@ static void ensure_dir(const char *path, mode_t mode) {
     if (fchmod(fd, mode) < 0) syserr("chmod directory", path);
     checked_close(fd);
 }
+static size_t read_text_fd(int fd, const char *path, char *bytes, size_t maximum) {
+    size_t used = 0;
+    while (used <= maximum) {
+        ssize_t n = read(fd, bytes + used, maximum + 1 - used);
+        if (n < 0) { if (errno == EINTR) continue; syserr("read", path); }
+        if (!n) break;
+        used += (size_t)n;
+        if (used > maximum) die("read %s: exceeds %zu bytes", path, maximum);
+    }
+    if (memchr(bytes, 0, used)) die("read %s: embedded NUL", path);
+    bytes[used] = 0;
+    return used;
+}
 // Missing optional files are state, not I/O failures. All other errors are fatal.
 static char *read_file(const char *path, size_t maximum, bool optional, size_t *length) {
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
@@ -81,17 +95,8 @@ static char *read_file(const char *path, size_t maximum, bool optional, size_t *
     if (!S_ISREG(st.st_mode)) die("read %s: expected regular file", path);
     char *bytes = malloc(maximum + 1);
     if (!bytes) syserr("allocate for", path);
-    size_t used = 0;
-    while (used <= maximum) {
-        ssize_t n = read(fd, bytes + used, maximum + 1 - used);
-        if (n < 0) { if (errno == EINTR) continue; syserr("read", path); }
-        if (!n) break;
-        used += (size_t)n;
-        if (used > maximum) die("read %s: exceeds %zu bytes", path, maximum);
-    }
+    size_t used = read_text_fd(fd, path, bytes, maximum);
     checked_close(fd);
-    if (memchr(bytes, 0, used)) die("read %s: embedded NUL", path);
-    bytes[used] = 0;
     if (length) *length = used;
     return bytes;
 }
@@ -148,20 +153,25 @@ static void identity(const char *sid, char serial[41], char hostname[41]) {
     }
     serial[40] = hostname[40] = 0;
 }
-static void validate_name(const char *name) {
-    size_t n = strlen(name); bool nonblank = false;
-    if (!n || n > 32) die("device name: expected 1..32 printable ASCII bytes");
+static void validate_ascii(const char *field, const char *value, size_t minimum, size_t maximum) {
+    size_t n = strlen(value); bool nonblank = false;
+    if (n < minimum || n > maximum) die("%s: expected %zu..%zu printable ASCII bytes", field, minimum, maximum);
     for (size_t i = 0; i < n; ++i) {
-        unsigned char c = (unsigned char)name[i];
-        if (c < 32 || c > 126) die("device name: byte %zu is not printable ASCII", i);
+        unsigned char c = (unsigned char)value[i];
+        if (c < 32 || c > 126) die("%s: expected printable ASCII", field);
         nonblank |= c != ' ';
     }
-    if (!nonblank) die("device name: whitespace-only name is invalid");
+    if (!nonblank) die("%s: whitespace-only value is invalid", field);
 }
 static char *read_name(const char *path) {
     char *name = read_file(path, 32, true, NULL);
-    if (name) validate_name(name);
+    if (name) validate_ascii("device name", name, 1, 32);
     return name;
+}
+static char *read_password(const char *path) {
+    char *password = read_file(path, WIFI_PASSWORD_MAX, true, NULL);
+    if (password) validate_ascii("Wi-Fi password", password, 8, WIFI_PASSWORD_MAX);
+    return password;
 }
 static void json_string(char *out, const char *text) {
     if (!text) { strcpy(out, "null"); return; }
@@ -306,23 +316,45 @@ static void reset_contents(const char *name) {
     }
     sync_fd(parent, name); checked_close(parent);
 }
+// An interrupted atomic_file can leave a password behind before renameat.
+static void reset_wifi_password(void) {
+    unlink_optional(SYSTEM "/wifi-password");
+    int fd = open_dir(SYSTEM);
+    DIR *directory = fdopendir(fd);
+    if (!directory) syserr("fdopendir password reset", SYSTEM);
+    for (;;) {
+        errno = 0; struct dirent *entry = readdir(directory);
+        if (!entry) { if (errno) syserr("readdir password reset", SYSTEM); break; }
+        int end = 0;
+        sscanf(entry->d_name, ".wifi-password.%*[0-9].%*[0-9]%n", &end);
+        if (end && !entry->d_name[end] && unlinkat(fd, entry->d_name, 0) < 0)
+            syserr("unlink password temporary file", entry->d_name);
+    }
+    sync_fd(fd, SYSTEM);
+    if (closedir(directory) < 0) syserr("closedir password reset", SYSTEM);
+}
 static void early_init(const char *sid) {
-    if (exists(RUN "/persist-ready")) {
+    bool persistent = exists(RUN "/persist-ready");
+    if (persistent) {
         require_persist();
         // Verify before deleting anything: a foreign identity must fail closed.
         verify_identity("device-id", sid); verify_identity("machine-id", sid);
         if (exists(SYSTEM "/factory-reset")) {
             reset_contents("p2l"); reset_contents("bluetooth"); reset_contents("diagnostics");
             unlink_optional(SYSTEM "/device-name");
-            int fd = open_dir(SYSTEM); sync_fd(fd, SYSTEM); checked_close(fd);
+            reset_wifi_password();
             unlink_optional(SYSTEM "/factory-reset");
-            fd = open_dir(SYSTEM); sync_fd(fd, SYSTEM); checked_close(fd);
+            int fd = open_dir(SYSTEM); sync_fd(fd, SYSTEM); checked_close(fd);
         }
     }
-    char *boot_name = exists(RUN "/persist-ready") ? read_name(SYSTEM "/device-name") : NULL;
-    if (boot_name) atomic_text(RUN,"boot-name",boot_name);
+    char *boot_name = persistent ? read_name(SYSTEM "/device-name") : NULL;
+    char *password = persistent ? read_password(SYSTEM "/wifi-password") : NULL;
+    if (boot_name) atomic_text(RUN, "boot-name", boot_name);
     else unlink_optional(RUN "/boot-name");
-    free(boot_name); atomic_text(RUN,"name-snapshot-ready","");
+    if (password) atomic_text(RUN, "boot-wifi-password", password);
+    else unlink_optional(RUN "/boot-wifi-password");
+    free(boot_name); free(password);
+    atomic_text(RUN, "name-snapshot-ready", "");
     char serial[41], hostname[41]; identity(sid, serial, hostname);
     atomic_text(RUN, "serial", serial); atomic_text(RUN, "hostname", hostname);
     status(sid, true);
@@ -341,6 +373,28 @@ static char *replace_tokens(const char *input, const char *token, const char *re
     }
     strcpy(out, from); return result;
 }
+// Replace only a line-start assignment after expanding name tokens. Names cannot
+// introduce line breaks, and the inserted password is never scanned for tokens.
+static char *replace_password(char *config, const char *key, const char *password) {
+    size_t key_size = strlen(key);
+    const char *value = NULL;
+    for (const char *line = config; *line;) {
+        if (!strncmp(line, key, key_size)) {
+            if (value) die("template: duplicate %s assignment", key);
+            value = line + key_size;
+        }
+        const char *next = strchr(line, '\n');
+        if (!next) break;
+        line = next + 1;
+    }
+    if (!value) die("template: missing %s assignment", key);
+    const char *end = value + strcspn(value, "\n");
+    char *result;
+    if (asprintf(&result, "%.*s%s%s", (int)(value - config), config, password, end) < 0)
+        syserr("allocate replacement for", key);
+    free(config);
+    return result;
+}
 static void network_init(const char *sid) {
     bool persistent = exists(RUN "/persist-ready");
     if (persistent || exists(P2L_ROOT "/etc/p2l/business")) require_persist();
@@ -357,6 +411,14 @@ static void network_init(const char *sid) {
     char *app = read_file(P2L_ROOT "/usr/share/p2l/catplay.conf.in", LIMIT, false, NULL);
     char *ap_out = replace_tokens(ap, "__P2L_SSID_HEX__", ssid, 1);
     char *app_out = replace_tokens(app, "__P2L_DEVICE_NAME_JSON__", json_name, 2);
+    char *password = read_password(RUN "/boot-wifi-password");
+    if (password) {
+        char quoted[2 * WIFI_PASSWORD_MAX + 3];
+        json_string(quoted, password);
+        ap_out = replace_password(ap_out, "wpa_passphrase=", password);
+        app_out = replace_password(app_out, "password = ", quoted);
+        free(password);
+    }
     // Validate both templates before replacing either live configuration.
     atomic_text(RUN, "hostapd.conf", ap_out); atomic_text(RUN, "catplay.conf", app_out);
     atomic_text(RUN, "factory-mac", mac); atomic_text(RUN, "current-name", name);
@@ -428,9 +490,10 @@ static void reset_app(void) {
     write_all(STDOUT_FILENO, json, strlen(json));
 }
 int main(int argc, char **argv) {
-    if (argc < 2) die("usage: p2l-device early-init|network-init|status|set-name NAME|request-factory-reset|reset-app|serial|hostname");
+    if (argc < 2) die("usage: p2l-device early-init|network-init|status|set-name NAME|set-wifi-password|request-factory-reset|reset-app|serial|hostname");
     const char *command = argv[1];
     bool set_name = !strcmp(command, "set-name");
+    bool set_password = !strcmp(command, "set-wifi-password");
     if (argc != (set_name ? 3 : 2)) die("%s: unexpected argument count", command);
     if (!strcmp(command, "serial") || !strcmp(command, "hostname")) {
         char sid[33], serial[41], hostname[41]; read_sid(sid); identity(sid, serial, hostname);
@@ -438,7 +501,12 @@ int main(int argc, char **argv) {
         write_all(STDOUT_FILENO, value, strlen(value)); write_all(STDOUT_FILENO, "\n", 1); return 0;
     }
     if (strcmp(command, "early-init") && strcmp(command, "network-init") && strcmp(command, "status") &&
-        !set_name && strcmp(command, "request-factory-reset") && strcmp(command, "reset-app")) die("unknown command %s", command);
+        !set_name && !set_password && strcmp(command, "request-factory-reset") && strcmp(command, "reset-app")) die("unknown command %s", command);
+    char password[WIFI_PASSWORD_MAX + 1];
+    if (set_password) {
+        read_text_fd(STDIN_FILENO, "Wi-Fi password from stdin", password, WIFI_PASSWORD_MAX);
+        validate_ascii("Wi-Fi password", password, 8, WIFI_PASSWORD_MAX);
+    }
     ensure_dir(RUN, 0700);
     int lock = open(RUN "/device.lock", O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (lock < 0 || flock(lock, LOCK_EX) < 0) syserr("lock", RUN "/device.lock");
@@ -447,12 +515,17 @@ int main(int argc, char **argv) {
         // A failed boot re-run must not leave an old readiness marker behind,
         // including failures in SID or persist prerequisites.
         if (!strcmp(command, "network-init")) unlink_optional(RUN "/network-ready");
+        if (!strcmp(command, "early-init")) unlink_optional(RUN "/name-snapshot-ready");
         char sid[33]; read_sid(sid);
         if (!strcmp(command, "early-init")) early_init(sid);
         else if (!strcmp(command, "network-init")) network_init(sid);
         else if (!strcmp(command, "status")) status(sid, true);
         else if (set_name) {
-            validate_name(argv[2]); require_persist(); atomic_text(SYSTEM, "device-name", argv[2]); status(sid, true);
+            validate_ascii("device name", argv[2], 1, 32); require_persist(); atomic_text(SYSTEM, "device-name", argv[2]); status(sid, true);
+        } else if (set_password) {
+            require_persist(); atomic_text(SYSTEM, "wifi-password", password);
+            const char *json = "{\"ok\":true}\n";
+            write_all(STDOUT_FILENO, json, strlen(json));
         } else {
             require_persist(); atomic_text(SYSTEM, "factory-reset", "requested\n");
             const char *json = "{\"ok\":true,\"factory_reset_pending\":true}\n";

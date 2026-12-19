@@ -517,6 +517,15 @@ fn json_body<T: serde::de::DeserializeOwned>(request: &Request) -> HttpResult<T>
     serde_json::from_slice(&request.body).map_err(|error| HttpError::new(400, format!("invalid JSON request: {error}")))
 }
 
+fn web_config(config: &Config) -> Value {
+    let mut value = json!(config);
+    value
+        .as_object_mut()
+        .expect("config object")
+        .remove("password");
+    value
+}
+
 fn status_response(state: &WebState) -> HttpResult<Response> {
     let mut status = state.diagnostics.status();
     status["sections"]["configuration"]["applied_siri_reply_channel"] = json!(state.applied_config.siri_reply_channel);
@@ -557,15 +566,21 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
                 .event(json!({"event":"car_test_marker","label":label}));
             Response::json(200, &json!({"recorded":true,"label":label}))
         }
-        ("GET", "/api/config") => Response::json(200, &*state.config.read().expect("config poisoned")),
+        ("GET", "/api/config") => Response::json(200, &web_config(&state.config.read().expect("config poisoned"))),
         ("POST", "/api/config") => {
-            let replacement: Config = json_body(request)?;
+            let body: Value = json_body(request)?;
+            let keep_password = body.get("password").is_none();
+            let mut replacement: Config =
+                serde_json::from_value(body).map_err(|error| HttpError::new(400, format!("invalid configuration: {error}")))?;
             let config_state = state.config.clone();
             let next_call = state.next_call.clone();
             let path = state.config_path.clone();
             let ram_only = state.ram_only;
             let result = tokio::task::spawn_blocking(move || -> HttpResult<(bool, Config)> {
                 let mut guard = config_state.write().expect("config poisoned");
+                if keep_password {
+                    replacement.password.clone_from(&guard.password);
+                }
                 replacement
                     .validate(ram_only)
                     .map_err(|error| HttpError::new(400, format!("invalid configuration: {error}")))?;
@@ -586,7 +601,7 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
             state.diagnostics.set_status("configuration",json!({"requires_restart":restart_required,"network_requires_system_apply":network_requires_system_apply,"applied_network":applied_network,"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":["telephony_mode"]}));
             Response::json(
                 200,
-                &json!({"changed":result.0,"requires_restart":restart_required,"network_requires_system_apply":network_requires_system_apply,"applied_network":applied_network,"live_fields":["telephony_mode"],"config":result.1}),
+                &json!({"changed":result.0,"requires_restart":restart_required,"network_requires_system_apply":network_requires_system_apply,"applied_network":applied_network,"live_fields":["telephony_mode"],"config":web_config(&result.1)}),
             )
         }
         ("POST", "/api/restart") => {

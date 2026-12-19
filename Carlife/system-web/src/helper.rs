@@ -1,7 +1,7 @@
 use crate::{Config, unavailable};
 use serde_json::Value;
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, RawFd},
         unix::process::CommandExt,
@@ -41,13 +41,16 @@ fn drain(reader: &mut impl Read, output: &mut Vec<u8>, limit: usize) -> io::Resu
 }
 /// Pipe reads and process lifetime are bounded together; no per-request background readers.
 pub(crate) fn command(path: &Path, args: &[&str], timeout: Duration, limit: usize) -> io::Result<Vec<u8>> {
+    run(path, args, timeout, limit, None)
+}
+fn run(path: &Path, args: &[&str], timeout: Duration, limit: usize, input: Option<&[u8]>) -> io::Result<Vec<u8>> {
     let mut child = {
         #[cfg(not(target_os = "linux"))]
         let _exec = EXEC_LOCK.lock().expect("exec descriptor mutex");
         Command::new(path)
             .args(args)
             .process_group(0)
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -58,6 +61,15 @@ pub(crate) fn command(path: &Path, args: &[&str], timeout: Duration, limit: usiz
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let result = (|| {
+        // The validated passphrase fits in one pipe write. Close stdin to signal EOF.
+        if let Some(bytes) = input {
+            child
+                .stdin
+                .take()
+                .expect("piped stdin")
+                .write_all(bytes)
+                .map_err(|e| io::Error::other(format!("write {} stdin: {e:?}", path.display())))?;
+        }
         nonblocking(out.as_raw_fd())?;
         nonblocking(err.as_raw_fd())?;
         let end = Instant::now() + timeout;
@@ -98,10 +110,10 @@ pub(crate) fn command(path: &Path, args: &[&str], timeout: Duration, limit: usiz
     result
 }
 pub(crate) fn json(path: &Path, args: &[&str], config: &Config) -> io::Result<Value> {
-    json_timeout(path, args, config.helper_timeout)
+    json_timeout(path, args, config.helper_timeout, None)
 }
-pub(crate) fn json_timeout(path: &Path, args: &[&str], timeout: Duration) -> io::Result<Value> {
-    let bytes = command(path, args, timeout, OUTPUT_LIMIT)?;
+pub(crate) fn json_timeout(path: &Path, args: &[&str], timeout: Duration, input: Option<&[u8]>) -> io::Result<Value> {
+    let bytes = run(path, args, timeout, OUTPUT_LIMIT, input)?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|e| io::Error::other(format!("parse {} JSON: {e:?}", path.display())))?;
     if !value.is_object() {
         return Err(io::Error::other("helper response must be a JSON object"));

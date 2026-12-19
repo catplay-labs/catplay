@@ -59,8 +59,8 @@ class DeviceTests(unittest.TestCase):
             target.write_text(content)
         return target
 
-    def run_helper(self, *args, success=True):
-        result = subprocess.run([str(self.binary), *args], capture_output=True, text=True, timeout=15)
+    def run_helper(self, *args, success=True, stdin=None):
+        result = subprocess.run([str(self.binary), *args], input=stdin, capture_output=True, text=True, timeout=15)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr, "")
@@ -76,6 +76,22 @@ class DeviceTests(unittest.TestCase):
         self.run_helper("early-init")
         self.run_helper("network-init")
         return self.status()
+
+    def reboot(self):
+        shutil.rmtree(self.root / "run/p2l")
+        self.put("run/p2l/persist-ready", "")
+        return self.boot()
+
+    def set_password(self, password):
+        result = self.run_helper("set-wifi-password", stdin=password)
+        self.assertEqual(result.stdout, '{"ok":true}\n')
+
+    def assert_password(self, expected):
+        ap = (self.root / "run/p2l/hostapd.conf").read_text().splitlines()
+        self.assertEqual([line for line in ap if line.startswith("wpa_passphrase=")],
+                         ["wpa_passphrase=" + expected])
+        app = tomllib.loads((self.root / "run/p2l/catplay.conf").read_text())
+        self.assertEqual(app["wifi_network"]["password"], expected)
 
     def test_sid_endian_and_no_wifi_or_persist_dependency(self):
         (self.root / "factory-mac").unlink()
@@ -128,10 +144,7 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(self.status(), pending)
         self.assertEqual((self.root / "run/p2l/hostapd.conf").read_bytes(), ap_before)
         self.assertEqual((self.root / "run/p2l/catplay.conf").read_bytes(), app_before)
-        shutil.rmtree(self.root / "run/p2l")
-        (self.root / "run/p2l").mkdir()
-        self.put("run/p2l/persist-ready", "")
-        applied = self.boot()
+        applied = self.reboot()
         self.assertEqual(applied["serial"], identity_before)
         self.assertEqual(applied["current_name"], name)
         self.assertIsNone(applied["pending_name"])
@@ -150,10 +163,106 @@ class DeviceTests(unittest.TestCase):
         self.run_helper("network-init")
         self.assertEqual(self.status()["current_name"],"LynxAir-ABCD")
         self.assertEqual(self.status()["pending_name"],"LynxAir-Later")
-        shutil.rmtree(self.root/"run/p2l")
-        (self.root/"run/p2l").mkdir()
-        self.put("run/p2l/persist-ready","")
-        self.assertEqual(self.boot()["current_name"],"LynxAir-Later")
+        self.assertEqual(self.reboot()["current_name"], "LynxAir-Later")
+
+    def test_password_stdin_limits_and_no_disclosure(self):
+        initial = self.boot()
+        saved = self.root / "persist/system/wifi-password"
+        self.set_password("  test  ")
+        self.assertEqual(saved.read_bytes(), b"  test  ")
+        for invalid in ["", "1234567", " " * 8, "x" * 64, "redacted\n", "redacted\r", "redacted\t",
+                        "redacted\0tail", "redacted\x01", "redacted\x7f", "redacted密码"]:
+            result = self.run_helper("set-wifi-password", stdin=invalid, success=False)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("redacted", result.stderr)
+            self.assertEqual(saved.read_bytes(), b"  test  ")
+        result = self.run_helper("set-wifi-password", "invalid-argument", success=False)
+        self.assertNotIn("invalid-argument", result.stdout + result.stderr)
+        longest = '"\\' * 31 + '"'
+        self.set_password(longest)
+        self.assertEqual(self.status(), initial)
+        self.assertEqual(self.reboot(), initial)
+        self.assert_password(longest)
+        for path in [saved, self.root / "run/p2l/boot-wifi-password",
+                     self.root / "run/p2l/hostapd.conf", self.root / "run/p2l/catplay.conf"]:
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        (self.root / "run/p2l/persist-ready").unlink()
+        result = self.run_helper("set-wifi-password", stdin="redacted", success=False)
+        self.assertNotIn("redacted", result.stderr + result.stdout)
+        self.assertEqual(saved.read_text(), longest)
+
+    def test_password_snapshot_before_radio_and_across_network_restart(self):
+        self.run_helper("early-init")
+        password = '  redacted "#\\=~$__P2L_DEVICE_NAME_JSON____P2L_SSID_HEX__  '
+        self.set_password(password)
+        self.run_helper("network-init")
+        self.assert_password("unchanged")
+        name = 'password = "__P2L_SSID_HEX__\\'
+        self.status("set-name", name)
+        applied = self.reboot()
+        self.assert_password(password)
+        app = tomllib.loads((self.root / "run/p2l/catplay.conf").read_text())
+        self.assertEqual(app["bluetooth"]["name"], name)
+        self.assertEqual(app["wifi_network"]["ssid"], name)
+        self.assertEqual(applied["current_name"], name)
+        self.assertNotIn("redacted", (self.root / "run/p2l/device.json").read_text())
+        self.set_password("nextboot")
+        self.assert_password(password)
+        self.run_helper("network-init")
+        self.assert_password(password)
+        self.assertEqual(self.status(), applied)
+        self.assertEqual(self.reboot(), applied)
+        self.assert_password("nextboot")
+
+    def test_password_files_and_template_failures(self):
+        saved = self.put("persist/system/wifi-password", "redacted\n")
+        result = self.run_helper("early-init", success=False)
+        self.assertNotIn("redacted", result.stderr + result.stdout)
+        saved.write_text("redacted")
+        self.boot()
+        live = [self.root / "run/p2l" / name for name in ["hostapd.conf", "catplay.conf"]]
+        before = [path.read_bytes() for path in live]
+        self.put("run/p2l/boot-wifi-password", "replacement")
+        for filename, key in [("hostapd.conf.in", "wpa_passphrase="), ("catplay.conf.in", "password = ")]:
+            template = self.root / "usr/share/p2l" / filename
+            original = template.read_text()
+            for malformed in [original.replace(key, "#" + key), original + key + '"duplicate"\n']:
+                template.write_text(malformed)
+                result = self.run_helper("network-init", success=False)
+                self.assertNotIn("replacement", result.stderr + result.stdout)
+                self.assertFalse((self.root / "run/p2l/network-ready").exists())
+                self.assertEqual([path.read_bytes() for path in live], before)
+            template.write_text(original)
+        self.put("run/p2l/boot-wifi-password", b"redacted\0tail")
+        result = self.run_helper("network-init", success=False)
+        self.assertNotIn("redacted", result.stderr + result.stdout)
+        self.assertEqual([path.read_bytes() for path in live], before)
+
+    def test_factory_reset_removes_interrupted_password_writes_only(self):
+        temps = [self.put("persist/system/.wifi-password." + suffix, "interrupted")
+                 for suffix in ("123.1", "7.42")]
+        keep = [self.put("persist/system/" + name, "unrelated")
+                for name in (".wifi-password.1.2.bak", ".wifi-password.x.3", ".other.123.1")]
+        self.run_helper("request-factory-reset")
+        self.reboot()
+        for path in temps:
+            self.assertFalse(path.exists())
+        for path in keep:
+            self.assertEqual(path.read_text(), "unrelated")
+
+    def test_password_reset_scope(self):
+        self.mock_app()
+        self.set_password("custom password")
+        self.boot()
+        self.run_helper("reset-app")
+        self.reboot()
+        self.assert_password("custom password")
+        self.run_helper("request-factory-reset")
+        self.assert_password("custom password")
+        self.reboot()
+        self.assertFalse((self.root / "persist/system/wifi-password").exists())
+        self.assertFalse((self.root / "run/p2l/boot-wifi-password").exists())
+        self.assert_password("unchanged")
 
     def test_base_recovery_network_uses_factory_default_without_persist(self):
         (self.root / "etc/p2l/business").unlink()

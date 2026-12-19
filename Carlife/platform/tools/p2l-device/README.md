@@ -1,6 +1,6 @@
 # p2l-device
 
-Small Linux C helper for system identity, next-boot display names and two scoped
+Small Linux C helper for system identity, next-boot names and Wi-Fi passwords, and two scoped
 reset operations. It does not modify CatPlay, iAP2 or mDNS identity, create SSH
 keys, format flash, or reboot the board.
 
@@ -65,6 +65,14 @@ Parent-installed immutable templates are:
   Their replacement is a JSON string including quotes, also valid TOML for the
   accepted printable ASCII names.
 
+`set-wifi-password` reads 8–63 printable ASCII bytes from stdin without a newline.
+At least one byte must be a non-space. The helper requires persist-ready, saves
+the exact bytes in `/persist/system/wifi-password` (mode 0600) and returns
+`{"ok":true}`. The password is never included in status. At boot, `early-init`
+snapshots the saved value in `/run/p2l/boot-wifi-password`. Only this snapshot
+overrides `wpa_passphrase` and `wifi_network.password` during `network-init`.
+Without it both templates keep their original passwords.
+
 All other template content is copied unchanged. Both templates are loaded and
 their counts checked before either live config is replaced. Each output is a
 separate atomic fsync/rename operation, mode 0600. Readiness is removed before
@@ -103,7 +111,8 @@ before requesting reboot itself. On the next `early-init`, before services start
 the helper removes only:
 
 * contents of `/persist/p2l`, `/persist/bluetooth`, `/persist/diagnostics`;
-* `/persist/system/device-name`.
+* `/persist/system/device-name`, `/persist/system/wifi-password` and temporary
+  password files left by interrupted writes.
 
 Directory traversal uses no-follow directory descriptors. Symlinks, including a
 symlink at an allowlisted root, are unlinked without visiting their targets.
