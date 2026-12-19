@@ -4,11 +4,12 @@ Upstream-Status: Inappropriate [LY2872 board wiring and NOR layout]
 
 Based on U-Boot 3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7 with the
 CatPlay v851s patch series (including 0017, 0039, 0042 and 0075).
-Reuse the sunxi SPI0 reader, simple FIT image loader, hash checks from
-0043 and the FEL failure hooks from 0036. Use the LY2872 reset and RXD
-access sequence (V851S xfel register settings, Jianjun Jiang, MIT). Keep the 60-byte bursts
-xfel register settings, Jianjun Jiang, MIT). Keep the 60-byte bursts
-and 24-bit READ command of the upstream NOR driver.
+Reuse the sunxi SPI0 controller, simple FIT image loader, hash checks
+from 0043, ARMv7 SPL D-cache from 0042 and the FEL failure hooks from
+0036. Configure V851S SPI0 at 60 MHz (PERIPH0 300M / 5, CCTL=0,
+half-cycle sampling), check the Flash QE status bit to use 0x6B quad
+output reads (with 0x0B fast-read fallback), and drain the RX FIFO in
+64 KiB bursts using 32-bit word reads.
 
 diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
 --- a/arch/arm/mach-sunxi/Kconfig
@@ -40,6 +41,28 @@ diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
  config SPL_SUNXI_SPI_NAND
  	bool "Load U-Boot from SPI NAND with the sunxi SPL SPI0 controller"
  	depends on SPL && SUNXI_GEN_NCAT2 && !SPL_SPI_SUNXI && !SPL_DM_SPI
+@@ -1369,17 +1382,18 @@
+ 
+ endif
+ 
+-if SPL_SUNXI_SPI_NAND || SPL_SUNXI_SPIF_NAND
+-
+ config SPL_SUNXI_DCACHE
+-	bool "Enable D-cache in sunxi SPI-NAND SPL"
++	bool "Enable D-cache in sunxi SPI SPL"
+ 	depends on MACH_SUN8I_V851S && SYS_ARM_MMU && !SPL_SYS_DCACHE_OFF
++	depends on SPL_SUNXI_SPI_NAND || SPL_SUNXI_SPIF_NAND || SPL_SUNXI_LY2872_NOR
+ 	default n
+ 	help
+ 	  Enable the ARMv7 MMU and D-cache after DRAM initialization and
+ 	  disable them before handing control to Linux or U-Boot proper.
+ 	  Reserve the translation table in SPL's DRAM BSS.
+ 
++if SPL_SUNXI_SPI_NAND || SPL_SUNXI_SPIF_NAND
++
+ config SPL_SUNXI_SPI_NAND_QUAD
+ 	bool "Use quad-output cache reads in sunxi SPI NAND SPL"
+ 	depends on MACH_SUN8I_V851S
 diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 --- a/board/sunxi/board.c
 +++ b/board/sunxi/board.c
@@ -97,7 +120,7 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
  #error CONFIG_SPL_OS_BOOT is not supported yet
  #endif
  
-@@ -370,6 +372,35 @@
+@@ -370,6 +372,36 @@
  		 IS_ENABLED(CONFIG_MACH_SUN8I_R528))
  		pin_function = SUNIV_GPC_SPI0;
  
@@ -113,16 +136,17 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
 +		sunxi_gpio_set_cfgpin(SUNXI_GPC(4), pin_function);
 +		sunxi_gpio_set_cfgpin(SUNXI_GPC(5), pin_function);
 +		setbits_le32(CCM_H6_SPI_BGR_REG, BIT(16));
-+		writel(BIT(31) | BIT(24) | 5, CCM_SPI0_CLK); /* PERIPH0 / 6 */
++		writel(BIT(31) | BIT(24) | 4, CCM_SPI0_CLK); /* PERIPH0(300M) / 5 = 60 MHz */
 +		setbits_le32(CCM_H6_SPI_BGR_REG, BIT(0));
 +		writel(SUN6I_CTL_SRST | SUN6I_CTL_TP | SUN6I_CTL_MASTER |
 +		       SUN6I_CTL_ENABLE, base + SUN6I_SPI0_GCR);
 +		if (readl_poll_timeout(base + SUN6I_SPI0_GCR, val,
 +				       !(val & SUN6I_CTL_SRST), 10000))
 +			panic("SPI0: reset timeout");
-+		writel(SPI0_CLK_DIV_BY_2, base + SUN6I_SPI0_CCTL);
++		writel(0, base + SUN6I_SPI0_CCTL);
 +		writel(SUN6I_TCR_CS_MANUAL | SUN6I_TCR_CS_ACTIVE_LOW |
-+		       SUN6I_TCR_CS_LEVEL, base + SUN6I_SPI0_TCR);
++		       SUN6I_TCR_CS_LEVEL,
++		       base + SUN6I_SPI0_TCR);
 +		writel(reset, base + SUN6I_SPI0_FCR);
 +		if (readl_poll_timeout(base + SUN6I_SPI0_FCR, val,
 +				       !(val & reset), 10000))
@@ -133,7 +157,7 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
  	spi0_pinmux_setup(pin_function);
  	spi0_enable_clock();
  	if (IS_ENABLED(CONFIG_SPL_SUNXI_SPI_NAND)) {
-@@ -438,15 +466,32 @@
+@@ -438,15 +470,32 @@
  	writeb((u8)(addr >> 8), spi_tx_reg);
  	writeb((u8)(addr), spi_tx_reg);
  
@@ -146,12 +170,11 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
 -	/* Wait until everything is received in the RX FIFO */
 -	while ((readl(spi_fifo_reg) & 0x7F) < 4 + bufsize)
 -		;
--
--	/* Skip 4 bytes */
--	readl(spi_rx_reg);
 +	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR)) {
 +		u32 val;
-+
+ 
+-	/* Skip 4 bytes */
+-	readl(spi_rx_reg);
 +		if (readl_poll_timeout(spi_ctl_reg, val,
 +				       !(val & spi_ctl_xch_bitmask), 10000) ||
 +		    readl_poll_timeout(spi_fifo_reg, val,
@@ -172,7 +195,188 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
  
  	/* Read the data */
  	while (bufsize-- > 0)
-@@ -495,10 +540,84 @@
+@@ -456,12 +505,180 @@
+ 	udelay(1);
+ }
+ 
++static struct {
++	u8 opcode;
++	u8 dummy;
++	u32 bcc;
++} ly2872_nor_mode = { 0x0b, 1, 0 };
++
++static int ly2872_spi0_reset_fifo(uintptr_t base)
++{
++	const u32 reset = SUN6I_FCR_RF_RST | SUN6I_FCR_TF_RST;
++	u32 val;
++
++	writel(reset, base + SUN6I_SPI0_FCR);
++	return readl_poll_timeout(base + SUN6I_SPI0_FCR, val,
++				  !(val & reset), 10000);
++}
++
++static int ly2872_nor_cmd(u8 cmd, u8 *rx, unsigned int len)
++{
++	uintptr_t base = spi0_base_address();
++	u32 val;
++
++	if (ly2872_spi0_reset_fifo(base))
++		return -ETIMEDOUT;
++	writel(1 + len, base + SUN6I_SPI0_MBC);
++	writel(1, base + SUN6I_SPI0_MTC);
++	writel(1, base + SUN6I_SPI0_BCC);
++	writeb(cmd, base + SUN6I_SPI0_TXD);
++	clrbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++	setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_XCH);
++	if (readl_poll_timeout(base + SUN6I_SPI0_TCR, val,
++			       !(val & SUN6I_TCR_XCH), 10000) ||
++	    readl_poll_timeout(base + SUN6I_SPI0_FIFO_STA, val,
++			       (val & 0xff) >= 1 + len, 10000)) {
++		setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++		return -ETIMEDOUT;
++	}
++	setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++	readb(base + SUN6I_SPI0_RXD);
++	for (unsigned int i = 0; i < len; i++)
++		rx[i] = readb(base + SUN6I_SPI0_RXD);
++	udelay(1);
++	return 0;
++}
++
++static void ly2872_select_nor_mode(void)
++{
++	u8 id[3] = {}, sr1 = 0, sr2 = 0;
++	bool qe = false;
++
++	if (!ly2872_nor_cmd(0x9f, id, sizeof(id)) &&
++	    id[0] != 0x00 && id[0] != 0xff) {
++		if (id[0] == 0xc2) {
++			if (!ly2872_nor_cmd(0x05, &sr1, 1))
++				qe = sr1 & BIT(6);
++		} else {
++			if (!ly2872_nor_cmd(0x35, &sr2, 1))
++				qe = sr2 & BIT(1);
++		}
++	}
++	if (qe) {
++		ly2872_nor_mode.opcode = 0x6b;
++		ly2872_nor_mode.dummy = 1;
++		ly2872_nor_mode.bcc = SUN6I_SPI0_BCC_QUAD_EN;
++	} else {
++		ly2872_nor_mode.opcode = 0x0b;
++		ly2872_nor_mode.dummy = 1;
++		ly2872_nor_mode.bcc = 0;
++	}
++}
++
++#define LY2872_SPI_CHUNK 0x10000
++
++static void ly2872_spi0_read_burst(u8 *dst, u32 addr, u32 len, u8 opcode,
++				   u8 dummy_bytes, u32 bcc_mode)
++{
++	uintptr_t base = spi0_base_address();
++	u32 hdr_len = 4 + dummy_bytes;
++	u32 val;
++
++	while (len > 0) {
++		u32 chunk = len > LY2872_SPI_CHUNK ? LY2872_SPI_CHUNK : len;
++		u32 received = 0;
++		ulong started;
++
++		if (ly2872_spi0_reset_fifo(base))
++			panic("SPI0: FIFO reset timeout");
++
++		writel(hdr_len, base + SUN6I_SPI0_MBC);
++		writel(hdr_len, base + SUN6I_SPI0_MTC);
++		writel(hdr_len, base + SUN6I_SPI0_BCC);
++		writeb(opcode, base + SUN6I_SPI0_TXD);
++		writeb((u8)(addr >> 16), base + SUN6I_SPI0_TXD);
++		writeb((u8)(addr >> 8), base + SUN6I_SPI0_TXD);
++		writeb((u8)(addr), base + SUN6I_SPI0_TXD);
++		for (u8 i = 0; i < dummy_bytes; i++)
++			writeb(0x00, base + SUN6I_SPI0_TXD);
++
++		clrbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++		setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_XCH);
++		if (readl_poll_timeout(base + SUN6I_SPI0_TCR, val,
++				       !(val & SUN6I_TCR_XCH), 10000)) {
++			setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++			panic("SPI0: cmd timeout at %x", addr);
++		}
++
++		if (ly2872_spi0_reset_fifo(base)) {
++			setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++			panic("SPI0: RX FIFO reset timeout");
++		}
++
++		writel(chunk, base + SUN6I_SPI0_MBC);
++		writel(0, base + SUN6I_SPI0_MTC);
++		writel(bcc_mode, base + SUN6I_SPI0_BCC);
++		writel(SUN6I_ISR_RF_OVF, base + SUN6I_SPI0_ISR);
++		setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_XCH);
++
++		started = get_timer(0);
++		while (received < chunk) {
++			u32 rem = chunk - received;
++			u32 avail = readl(base + SUN6I_SPI0_FIFO_STA) & 0xff;
++
++			if (readl(base + SUN6I_SPI0_ISR) & SUN6I_ISR_RF_OVF) {
++				setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++				panic("SPI0: NOR RX overflow at %x", addr + received);
++			}
++			if (avail >= 4 && rem >= 4) {
++				u32 words = min(avail, rem) >> 2;
++
++				while (words--) {
++					put_unaligned_le32(readl(base + SUN6I_SPI0_RXD), dst);
++					dst += 4;
++					received += 4;
++				}
++				continue;
++			}
++			if (rem < 4 && avail >= rem) {
++				while (rem--) {
++					*dst++ = readb(base + SUN6I_SPI0_RXD);
++					received++;
++				}
++				break;
++			}
++			if (get_timer(started) > 500) {
++				setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++				panic("SPI0: NOR read timeout at %x", addr + received);
++			}
++		}
++
++		if (readl_poll_timeout(base + SUN6I_SPI0_TCR, val,
++				       !(val & SUN6I_TCR_XCH), 10000)) {
++			setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++			panic("SPI0: XCH tail timeout at %x", addr);
++		}
++		setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_CS_LEVEL);
++		udelay(1);
++
++		addr += chunk;
++		len -= chunk;
++	}
++}
++
+ static void spi0_read_data(void *buf, u32 addr, u32 len)
+ {
+ 	u8 *buf8 = buf;
+ 	u32 chunk_len;
+ 	uintptr_t base = spi0_base_address();
+ 
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR)) {
++		ly2872_spi0_read_burst(buf8, addr, len, ly2872_nor_mode.opcode,
++				       ly2872_nor_mode.dummy,
++				       ly2872_nor_mode.bcc);
++		return;
++	}
++
+ 	while (len > 0) {
+ 		chunk_len = len;
+ 		if (chunk_len > SPI_READ_MAX_SIZE)
+@@ -495,11 +712,85 @@
  	}
  }
  
@@ -241,7 +445,7 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
 +		return 0;
 +
  	spi0_read_data(buf, sector, count);
-+
+ 
 +	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR)) {
 +		int ret = 0;
 +
@@ -254,10 +458,11 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
 +			return 0;
 +		}
 +	}
- 
++
  	return count;
  }
-@@ -510,23 +632,36 @@
+ 
+@@ -510,23 +801,47 @@
  {
  	int ret = 0;
  	struct legacy_img_hdr *header;
@@ -271,6 +476,17 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
  
  	spi0_init();
  
++#ifdef CONFIG_SPL_SUNXI_DCACHE
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR)) {
++		ret = sunxi_spinand_enable_dcache();
++		if (ret)
++			goto out;
++	}
++#endif
++
++	if (IS_ENABLED(CONFIG_SPL_SUNXI_LY2872_NOR))
++		ly2872_select_nor_mode();
++
  	spi0_read_data((void *)header, load_offset, 0x40);
  
 -        if (IS_ENABLED(CONFIG_SPL_LOAD_FIT) &&
@@ -298,11 +514,15 @@ diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_s
  	} else {
  		ret = spl_parse_image_header(spl_image, bootdev, header);
  		if (ret)
-@@ -536,6 +671,7 @@
+@@ -536,6 +851,11 @@
  			       load_offset, spl_image->size);
  	}
  
 +out:
++#ifdef CONFIG_SPL_SUNXI_DCACHE
++	if (ret)
++		dcache_disable();
++#endif
  	spi0_deinit();
  
  	return ret;
