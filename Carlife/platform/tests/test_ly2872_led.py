@@ -13,8 +13,8 @@ class LedDriverTests(unittest.TestCase):
             temp = Path(directory)
             linux = temp / "linux"
             linux.mkdir()
-            for name in ("fs", "miscdevice", "kref", "module", "mutex", "of", "reboot",
-                         "slab", "spi/spi", "string", "uaccess"):
+            for name in ("fs", "jiffies", "miscdevice", "kref", "module", "mutex", "of", "reboot",
+                         "slab", "spi/spi", "string", "uaccess", "workqueue"):
                 header = linux / (name + ".h")
                 header.parent.mkdir(exist_ok=True)
                 header.write_text("/* Kernel API provided by the test fixture. */\n")

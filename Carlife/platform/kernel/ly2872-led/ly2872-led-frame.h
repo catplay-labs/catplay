@@ -2,12 +2,14 @@
 #ifndef LY2872_LED_FRAME_H
 #define LY2872_LED_FRAME_H
 
-#define LY2872_LED_FRAME_SIZE 3072
-#define LY2872_LED_DATA_OFFSET 0x5dc
 #define LY2872_LED_COUNT 5
-#define LY2872_LED_LEVEL 12
+/* 128 zero bytes hold MOSI low for 327.68 us at 3.125 MHz on each side. */
+#define LY2872_LED_RESET_BYTES 128
+#define LY2872_LED_DATA_OFFSET LY2872_LED_RESET_BYTES
+#define LY2872_LED_FRAME_SIZE (2 * LY2872_LED_RESET_BYTES + 24 * LY2872_LED_COUNT)
+#define LY2872_LED_LEVEL 48
 
-/* Stock LY2872 wire format: GRB, MSB first, with the original zero padding. */
+/* GRB, MSB first. Each color bit expands to one SPI byte. */
 static inline void ly2872_led_encode(unsigned char *frame, unsigned char red,
                                     unsigned char green, unsigned char blue)
 {

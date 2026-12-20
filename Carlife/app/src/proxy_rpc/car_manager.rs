@@ -224,8 +224,12 @@ impl CarManager {
         self.bind_diagnostics(monitor.diagnostics().clone());
         let weak = Arc::downgrade(&self.0);
         let _projection_led = crate::projection_led::ProjectionLed::start(move || {
-            weak.upgrade()
-                .map(|inner| CarManager(inner).phone_projection_active())
+            let car = CarManager(weak.upgrade()?);
+            Some(crate::projection_led::LedState {
+                // reset_session clears readiness before retiring the phone video.
+                projecting: car.phone_projection_active(),
+                car_ready: car.carplay_ready(),
+            })
         });
         let host = Host {
             link: self.clone(),
