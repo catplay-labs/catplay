@@ -1,1 +1,5 @@
 CONFIG_SPI_LY2872_LED=y
+
+# Keep the LED waveform continuous while the CPU is busy during boot.
+CONFIG_DMADEVICES=y
+CONFIG_DMA_SUN6I=y
