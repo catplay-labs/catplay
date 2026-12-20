@@ -17,10 +17,10 @@ INHIBIT_PACKAGE_STRIP = "0"
 # Keep OE's standard-library/sysroot search paths from the inherited Rust class.
 RUSTFLAGS:append = " -C panic=abort -C link-arg=-Wl,--gc-sections "
 # Scope the measured non-PIE configuration to the actual ARMv7 P2L machine.
-RUSTFLAGS:append:ly2872 = " -C relocation-model=static -C link-arg=-no-pie"
+RUSTFLAGS:append:p2l = " -C relocation-model=static -C link-arg=-no-pie"
 export CARGO_PROFILE_RELEASE_PANIC = "abort"
-CARGO_PROFILE_RELEASE_OPT_LEVEL:ly2872 = "z"
-CARGO_PROFILE_RELEASE_STRIP:ly2872 = "true"
+CARGO_PROFILE_RELEASE_OPT_LEVEL:p2l = "z"
+CARGO_PROFILE_RELEASE_STRIP:p2l = "true"
 export CARGO_PROFILE_RELEASE_OPT_LEVEL
 export CARGO_PROFILE_RELEASE_STRIP
 

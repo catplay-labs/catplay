@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan an LY2872 SPL/FIT installation or rollback. Both write the boot region.
+"""Plan a V851S SPL/FIT installation or rollback. Preserve identical boot code.
 
 Only --execute accesses hardware. Verify that the board can enter hardware
 FEL independently of NOR before proceeding. Keep the board in FEL on error.
@@ -17,7 +17,7 @@ import struct
 import subprocess
 import zlib
 
-from p2l_fit import FIT_OFFSET, NOR_SPL, PERSIST, checked_egon
+from p2l_fit import FIT_OFFSET, NOR_SPL, PERSIST, boot_filenames, checked_egon
 
 SIZE = 0x1000000
 STAMP = 0x5F0A6C39
@@ -145,13 +145,15 @@ def write_atomic_json(path, data):
 
 def install_prefix(directory):
     manifest = json.loads((directory / "p2l-base-manifest.json").read_text())
-    if manifest.get("boot_chain") != "spl" or manifest["board"].partition(" / ")[0] != "LY2872":
-        raise ValueError("Installation requires an LY2872 SPL export")
+    if manifest.get("boot_chain") != "spl" or manifest["board"].partition(" / ")[0] not in ("LY2872", "LY8952"):
+        raise ValueError("Installation requires a V851S SPL export")
+    machine = manifest.get("machine", "ly2872")
+    _, nor_spl, _ = boot_filenames(machine)
     if manifest.get("temporary_ram_runtime"):
         raise ValueError("Temporary RAM overlays cannot be installed")
     boot = manifest["boot"]
     if (boot["fit_offset"], boot["persist_start"]) != (FIT_OFFSET, PERSIST):
-        raise ValueError("Unexpected LY2872 FIT or persist offset")
+        raise ValueError("Unexpected FIT or persist offset")
 
     def artifact(name):
         data = (directory / name).read_bytes()
@@ -159,7 +161,7 @@ def install_prefix(directory):
             raise ValueError(f"Exported SHA256 mismatch for {name}")
         return data
 
-    spl = artifact(NOR_SPL)
+    spl = artifact(nor_spl)
     checked_egon(spl, 0x1E000)
     fit = artifact("fitImage")
     if not 40 <= len(fit) <= PERSIST - FIT_OFFSET:
@@ -196,7 +198,7 @@ def check_device(xfel, expected_sid):
     if "AWUSBFEX" not in version or "0x00188600" not in version:
         raise ValueError(f"Expected V851/V853 FEL, got {version!r}")
     if run(xfel, "sid").strip().lower() != expected_sid.lower():
-        raise ValueError("FEL SID differs from the selected LY2872")
+        raise ValueError("FEL SID differs from the selected board")
 
 
 def execute(args, prefix, plan):
@@ -217,6 +219,9 @@ def execute(args, prefix, plan):
     # still work if a previous boot-region write was interrupted.
     if args.command == "install":
         check_boot_header(before, directory / "before.bin")
+    update_boot = before[:FIT_OFFSET] != prefix[:FIT_OFFSET]
+    if not update_boot:
+        plan["writes"] = [write for write in plan["writes"] if write["offset"] != 0]
     persist = before[PERSIST:]
     plan.update(before_sha256=sha(before), persist_sha256=sha(persist), readback_verified=False)
     record = directory / "installation.json"
@@ -229,13 +234,15 @@ def execute(args, prefix, plan):
     payload = directory / "write-0x80000.bin"
     boot = directory / "write-0x0.bin"
     payload.write_bytes(prefix[FIT_OFFSET:])
-    boot.write_bytes(prefix[:FIT_OFFSET])
+    if update_boot:
+        boot.write_bytes(prefix[:FIT_OFFSET])
     check_device(args.xfel, args.expected_sid)
     run(args.xfel, "spinor", "write", hex(FIT_OFFSET), payload, timeout=300)
     if read("payload-back.bin", FIT_OFFSET, PERSIST - FIT_OFFSET) != prefix[FIT_OFFSET:]:
         raise ValueError("Payload readback mismatch. Boot region untouched. Leave board in FEL")
     check_device(args.xfel, args.expected_sid)
-    run(args.xfel, "spinor", "write", "0x0", boot, timeout=300)
+    if update_boot:
+        run(args.xfel, "spinor", "write", "0x0", boot, timeout=300)
     after = read("after.bin", 0, SIZE)
     if after[PERSIST:] != persist:
         raise ValueError("Live persist changed during NOR write. Leave board in FEL")

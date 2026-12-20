@@ -212,7 +212,7 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(commands, [["p2l-device", "network-init"], ["iw", "reg", "reload"]])
         self.assertIn("regulatory database reload failed (74)", result.stderr)
 
-    def test_only_ly8952_uses_external_staging(self):
+    def test_ly2872_and_ly8952_use_native_board_radios(self):
         profiles = {board: (LAYER / ("conf/machine/" + board + ".conf")).read_text()
                     for board in ("ly2872", "ly8952")}
         self.assertIn('P2L_RADIO = "RTL8733BS"', profiles["ly2872"])
@@ -221,12 +221,11 @@ class FoundationTests(unittest.TestCase):
         self.assertNotIn("AIC", profiles["ly2872"])
         common = (LAYER / "conf/machine/include/p2l-v851s.inc").read_text()
         self.assertNotIn("v851s-rtl8733bs.conf", common)
-        self.assertIn('PREFERRED_PROVIDER_virtual/kernel = "linux-dummy"', profiles["ly8952"])
-        self.assertIn('PREFERRED_PROVIDER_virtual/kernel = "linux-sunxi"', profiles["ly2872"])
+        for board in ("ly2872", "ly8952"):
+            self.assertIn('PREFERRED_PROVIDER_virtual/kernel = "linux-sunxi"', profiles[board])
+            self.assertIn('PREFERRED_PROVIDER_virtual/bootloader = "u-boot"', profiles[board])
         self.assertIn('firmware-rtl8733bs rtl8733bs', profiles["ly2872"])
-        recipe = (LAYER / "recipes-bsp/p2l-board-stage/p2l-board-stage_1.0.bb").read_text()
-        self.assertIn('do_install[prefuncs] += "p2l_validate_stage"', recipe)
-        self.assertNotIn("python ()", recipe)
+        self.assertIn('aic8800-nvram aic8800 aic8800-fw-aic8800d80', profiles["ly8952"])
 
     def test_external_stage_validation_defers_missing_native_artifacts_until_build(self):
         recipe = (LAYER / "recipes-bsp/p2l-board-stage/p2l-board-stage_1.0.bb").read_text()

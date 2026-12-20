@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// LY8952 wiring (64 MiB DRAM, 16 MiB SPI0 NOR, AIC8800D80 SDIO1 + UART2 H4).
+#include "sun8i-v851s-p2l-common.dtsi"
+
+/ {
+	model = "LY8952 V851S Linux and USB ADB development board";
+	compatible = "p2l,ly8952-v851s", "allwinner,sun8i-v853";
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x04000000>;
+	};
+
+	/* Shared BT/WLAN power enable on PE6 (physical low turns the rail on). */
+	reg_bt_wifi_pwr: reg-bt-wifi-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "bt-wifi-pwr";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&pio 4 6 GPIO_ACTIVE_LOW>;
+		regulator-always-on;
+		regulator-boot-on;
+		startup-delay-us = <50000>;
+	};
+
+	/* Keep PE7 physical low during normal BT operation (avoid gpio-hog 3-cell offset bug). */
+	reg_bt_rst: reg-bt-rst {
+		compatible = "regulator-fixed";
+		regulator-name = "bt-rst";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&pio 4 7 GPIO_ACTIVE_LOW>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+&wifi_pwrseq {
+	post-power-on-delay-ms = <100>;
+};
+
+&mmc1 {
+	no-sdio-reset;
+	vmmc-supply = <&reg_bt_wifi_pwr>;
+	c2a,btmode = <5>;
+	c2a,uart_baud = <500000>;
+	c2a,uart_flowctrl = <1>;
+};
+
+&uart2 {
+	bluetooth {
+		compatible = "aic,aic-bt";
+		max-speed = <500000>;
+		uart-has-rtscts;
+	};
+};
+
+&usb_otg {
+	dr_mode = "peripheral";
+	usb-role-switch;
+	status = "okay";
+};

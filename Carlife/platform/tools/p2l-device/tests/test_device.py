@@ -93,6 +93,15 @@ class DeviceTests(unittest.TestCase):
         app = tomllib.loads((self.root / "run/p2l/catplay.conf").read_text())
         self.assertEqual(app["wifi_network"]["password"], expected)
 
+    def test_aic_random_default_keeps_one_ap_identity(self):
+        self.put("factory-mac", "88:00:33:77:A7:20")
+        self.assertEqual(self.boot()["current_name"], "LynxAir-EEFF")
+        address = self.root / "run/p2l/test-wlan-address"
+        self.assertEqual(address.read_text(), "02:BB:CC:DD:EE:FF")
+        self.put("factory-mac", "88:00:33:77:DB:1B")
+        self.assertEqual(self.reboot()["current_name"], "LynxAir-EEFF")
+        self.assertEqual(address.read_text(), "02:BB:CC:DD:EE:FF")
+
     def test_sid_endian_and_no_wifi_or_persist_dependency(self):
         (self.root / "factory-mac").unlink()
         (self.root / "run/p2l/persist-ready").unlink()

@@ -57,6 +57,7 @@ def check_compression_support(rootfs, kernel_config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--machine", choices=("ly2872", "ly8952"), default="ly2872")
     parser.add_argument("--rootfs", type=Path, required=True)
     parser.add_argument("--package-manifest", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, help="Yocto p2l-kernel deploy directory next to the image")
@@ -68,18 +69,20 @@ def main():
         args.kernel = args.rootfs.parent / "p2l-kernel"
     chain = (args.kernel / "boot-chain").read_text().strip()
     if chain != "spl":
-        parser.error("LY2872 export requires boot-chain=spl")
+        parser.error(f"{args.machine} export requires boot-chain=spl")
     deploy = args.kernel.parent.resolve()
+    recovery_prefix = f"p2l-recovery-image-{args.machine}"
     if (args.recovery.resolve().parent != deploy or args.rootfs.resolve().parent != deploy
-            or not args.recovery.name.startswith("p2l-recovery-image-ly2872")):
-        parser.error("Use production and p2l-recovery-image-ly2872 EROFS from the same SPL deploy directory")
+            or not args.recovery.name.startswith(recovery_prefix)):
+        parser.error(f"Use production and {recovery_prefix} EROFS from the same SPL deploy directory")
     if args.recovery.resolve() == args.rootfs.resolve():
         parser.error("Recovery and production rootfs paths must be distinct")
     check_erofs(args.recovery, args.kernel / "kernel.config", RECOVERY_CAPACITY, "recovery")
     if args.output is None:
-        args.output = ROOT / "out" / "yocto-ly2872-spl"
+        args.output = ROOT / "out" / f"yocto-{args.machine}-spl"
     packages = {line.split()[0] for line in args.package_manifest.read_text().splitlines() if line.strip()}
-    required = {"dbus-1", "bluez5", "hostapd", "iw", "wireless-regdb-static", "busybox-udhcpd", "dropbear", "android-tools-adbd", "p2l-runtime", "firmware-rtl8733bs", "p2l-usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web"}
+    radio_packages = {"firmware-rtl8733bs"} if args.machine == "ly2872" else {"aic8800", "aic8800-fw-aic8800d80", "aic8800-nvram"}
+    required = {"dbus-1", "bluez5", "hostapd", "iw", "wireless-regdb-static", "busybox-udhcpd", "dropbear", "android-tools-adbd", "p2l-runtime", "p2l-usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web", *radio_packages}
     missing = required - packages
     if missing:
         raise ValueError(f"Yocto image is missing required system packages: {sorted(missing)}")
@@ -99,7 +102,7 @@ def main():
     elif args.application_manifest is not None:
         raise ValueError("Application manifest supplied for an image without catplay-p2l")
     check_erofs(args.rootfs, args.kernel / "kernel.config", DRAM_CAPACITIES["rootfs.erofs"], "rootfs")
-    subprocess.run(["python3", str(ROOT / "scripts/p2l-check.py"), "--kernel-config", str(args.kernel / "kernel.config")], check=True)
+    subprocess.run(["python3", str(ROOT / "scripts/p2l-check.py"), "--machine", args.machine, "--kernel-config", str(args.kernel / "kernel.config")], check=True)
     args.output.mkdir(parents=True, exist_ok=True)
     prior = args.output / "p2l-base-manifest.json"
     if prior.exists() and json.loads(prior.read_text()).get("boot_chain") != "spl":
@@ -115,9 +118,11 @@ def main():
         raise ValueError(f"Expected one initrd-end in the board DT, found {count}")
     (args.output / "board.dts").write_text(flat)
     subprocess.run([str(dtc), "-q", "-I", "dts", "-O", "dtb", "-o", str(args.output / "board.dtb"), str(args.output / "board.dts")], check=True)
+    radio_name = "RTL8733BS" if args.machine == "ly2872" else "AIC8800D80"
     manifest = {
         "boot_chain": chain,
-        "board": "LY2872 / V851S / 64 MiB / RTL8733BS",
+        "machine": args.machine,
+        "board": f"{args.machine.upper()} / V851S / 64 MiB / {radio_name}",
         "build_system": "upstream CatPlay Yocto / c2a-musl",
         "business_application": business,
         "sources": json.loads((ROOT / "yocto/p2l-sources.lock.json").read_text()),
@@ -144,7 +149,7 @@ def main():
         if not 0 < path.stat().st_size <= capacity:
             raise ValueError(f"{path} exceeds its DRAM window ({capacity:#x} bytes)")
         manifest["images"][name] = {"bytes": path.stat().st_size, "capacity": capacity, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-    boot = export_fit(args.kernel.parent, args.output, args.recovery)
+    boot = export_fit(args.kernel.parent, args.output, args.recovery, machine=args.machine)
     if boot["fit_bytes"] > FIT_CAPACITY:
         raise ValueError(f"fitImage ({boot['fit_bytes']} bytes) exceeds the {FIT_CAPACITY:#x}-byte unified NOR budget")
     manifest["boot"] = boot

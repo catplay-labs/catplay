@@ -58,14 +58,14 @@ do_install[vardeps] += "P2L_WIFI_IFACE P2L_WIFI_SSID P2L_WIFI_PASSPHRASE P2L_WIF
 do_install[postfuncs] += "p2l_generate_configs"
 FILES:${PN}:append = " ${sysconfdir}/catplay/catplay.conf ${datadir}/p2l"
 
-FILESEXTRAPATHS:prepend:ly2872 := "${P2L_PLATFORM_DIR}/yocto/boards/ly2872:"
-P2L_BOOT_READY:ly2872 = "p2l-boot-ready-spl"
-SRC_URI:append:ly2872 = " file://radio-start file://p2l-reboot-fel.c"
-do_compile:ly2872() {
+FILESEXTRAPATHS:prepend:p2l := "${P2L_PLATFORM_DIR}/yocto/boards/${P2L_BOARD}:"
+P2L_BOOT_READY:p2l = "p2l-boot-ready-spl"
+SRC_URI:append:p2l = " file://radio-start file://p2l-reboot-fel.c"
+do_compile:p2l() {
     ${CC} ${CFLAGS} -std=c11 -Wall -Wextra ${S}/p2l-reboot-fel.c -o p2l-reboot-fel ${LDFLAGS}
 }
-do_install:append:ly2872() {
+do_install:append:p2l() {
     install -Dm 0755 ${UNPACKDIR}/radio-start ${D}${libexecdir}/p2l/radio-start
     install -Dm 0755 ${B}/p2l-reboot-fel ${D}${sbindir}/p2l-reboot-fel
 }
-FILES:${PN}:append:ly2872 = " ${libexecdir}/p2l/radio-start"
+FILES:${PN}:append:p2l = " ${libexecdir}/p2l/radio-start"
