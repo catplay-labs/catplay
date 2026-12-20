@@ -56,7 +56,6 @@ pub struct CarPlayWirelessGadget<T: AirPlayReceiverSink> {
 
     burst_wakeups: bool,
     bluetooth_file_transfer: bool,
-    stopped_for_pairing_reset: bool,
 }
 
 impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
@@ -101,7 +100,6 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
                 bt_last_connect_cache_loaded: false,
                 burst_wakeups: false,
                 bluetooth_file_transfer: true,
-                stopped_for_pairing_reset: false,
             },
             Ok(LocalState::Initial),
         )
@@ -189,15 +187,6 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
                 .0
                 .with_file_transfer(files)
         }
-    }
-
-    /// Quiesce all ingress and cache writers before deleting pairing files.
-    /// This instance remains stopped even if its owner continues reconciling it.
-    pub async fn stop_for_pairing_reset(&mut self) {
-        self.stopped_for_pairing_reset = true;
-        self.shutdown().await;
-        self.last_bt_peer = None;
-        self.bt_last_connect_cache_loaded = true;
     }
 
     pub fn get_bt_last_connect(&mut self) -> Option<MacAddr6> {
@@ -321,10 +310,6 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
     }
 
     async fn render(&mut self, prev: LocalStatus, update: Instant) -> LocalStatus {
-        if self.stopped_for_pairing_reset {
-            return LocalState::Passive.into();
-        }
-
         let Ok(_status) = prev.as_ref() else {
             let err = prev.err().unwrap();
 

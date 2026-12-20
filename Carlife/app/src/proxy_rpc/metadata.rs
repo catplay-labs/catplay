@@ -8,7 +8,7 @@ use std::{sync::MutexGuard, time::Instant};
 use tokio::sync::mpsc::error::TrySendError;
 
 // Only the current route and its latest card can follow a withdrawal.
-// Bind retries to the original FIFO even if a new HU becomes ready before restore.
+// Retries belong to the original HU command queue.
 struct Navigation {
     session: SessionHandle,
     pending: [Option<Pending>; 3],
@@ -83,7 +83,6 @@ impl Metadata {
             }
             fields
         });
-        // Before handshake the adapter snapshot is the only source for restore.
         let Some(nav) = &mut self.navigation else {
             return;
         };
@@ -237,24 +236,13 @@ impl CarManager {
         }
     }
 
-    pub(crate) fn restore_metadata(&self) {
+    pub(crate) fn start_metadata(&self) {
         let mut state = self.metadata_state();
         state.drop_navigation(self, "session_replaced");
         state.navigation = self.session().map(|session| Navigation {
             session,
             pending: Default::default(),
         });
-        for event in state
-            .adapter
-            .navigation_snapshot(Instant::now())
-            .into_iter()
-            .flatten()
-        {
-            state.navigation(self, event, "restore");
-        }
-        for item in state.adapter.playing_snapshot().into_iter().flatten() {
-            state.playing(self, item);
-        }
     }
 
     pub(crate) fn drive_metadata(&self) -> AppResult<()> {

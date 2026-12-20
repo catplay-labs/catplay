@@ -92,3 +92,49 @@ impl TestHu {
         .unwrap_or_else(|e| panic!("HU waiting for {service:#x}: {e}"))
     }
 }
+
+use crate::{
+    monitor::Monitor,
+    proxy_rpc::{car_manager::CarManager, rx_bridge::Receiver},
+};
+use catplay_carplay::{
+    carplay_rx::{AirPlayReceiverHandleRef, AirPlayReceiverSink, sink::AirPlayReceiverHandleImpl},
+    clock::TimingClient,
+    rtsp_frame::RtspError,
+};
+use catplay_mfi::{MfiDevice, MfiResult};
+use catplay_util::mpsc as q;
+
+pub(crate) struct UnusedMfi;
+impl MfiDevice for UnusedMfi {
+    fn protocol_major(&self) -> MfiResult<u8> {
+        unreachable!()
+    }
+    fn read_certificate(&self) -> MfiResult<Vec<u8>> {
+        unreachable!()
+    }
+    fn generate_challenge_response(&self, _: &[u8]) -> MfiResult<Vec<u8>> {
+        unreachable!()
+    }
+}
+
+pub(crate) fn rtsp() -> (AirPlayReceiverHandleRef, q::Receiver<RtspError>) {
+    let (close, closed) = q::channel(1);
+    let handle = AirPlayReceiverHandleImpl::new(None, TimingClient::new().1, q::unbounded().0, "wlan0", true, close);
+    (Arc::new(handle), closed)
+}
+
+pub(crate) fn incoming(link: &CarManager, monitor: &Monitor) -> Receiver {
+    Receiver::new(
+        monitor.clone(),
+        Arc::new(UnusedMfi),
+        Arc::new(link.config().clone()),
+        link.control(),
+    )
+}
+
+pub(crate) fn phone(link: &CarManager, monitor: &Monitor) -> Receiver {
+    let mut receiver = incoming(link, monitor);
+    receiver.init(rtsp().0).unwrap();
+    receiver
+}

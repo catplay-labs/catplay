@@ -6,7 +6,7 @@ MACHINE_FEATURES += "wifi bluetooth"
 KERNEL_IMAGETYPE = "zImage"
 CATPLAY_DEBUG_BUILD ?= "0"
 # Preserve the Cortex-A7 tune's armv7ve override (Rust needs +v7/+thumb2).
-MACHINEOVERRIDES =. "p2l:v851s:"
+MACHINEOVERRIDES =. "v851s:p2l:"
 SERIAL_CONSOLES = ""
 P2L_STAGE_DIR ??= ""
 # The inherited Clang/LLVM runtime provides libgcc. The upstream armv7ve

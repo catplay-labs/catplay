@@ -1,12 +1,12 @@
-//! Coordinates the selected iPhone with the independently reconnecting HU.
+//! Binds incoming iPhones to one OpenLife head unit session.
 use super::{car_to_iphone::Input, metadata::Metadata};
 use crate::{AppResult, config::Config, monitor::Monitor, web::DiagnosticAction};
 use crate::{audio::AudioArbiter, carlife_output::session::Host};
 use crate::{
-    connection_ui::{ConnectionUi, DisplaySource, UiState, VideoSource, state_label},
+    connection_ui::{ConnectionUi, UiState, VideoSource, state_label},
     pairing::Pairing,
 };
-use catplay_carplay::carplay_rx::sink::AirPlayServerShared;
+use catplay_carplay::{carplay_rx::sink::AirPlayServerShared, rtsp_frame::RtspError};
 use openlife_md::{
     HostCommand, SessionHandle,
     outlet::{Outlet, Sink},
@@ -31,6 +31,7 @@ pub(crate) struct Inner {
     pub(crate) outlet: Arc<Outlet>,
     pub(super) sink: Arc<Sink>,
     pub(crate) session: Mutex<Option<SessionHandle>>,
+    control: Mutex<Option<(Control, catplay_util::AbortOnDropHandle<()>)>>,
     pub(super) idr_requested: AtomicBool,
     start: Instant,
     pub(crate) ready: AtomicBool,
@@ -69,6 +70,7 @@ impl CarManager {
             sink: outlet.sink(),
             outlet,
             session: Mutex::default(),
+            control: Mutex::default(),
             idr_requested: AtomicBool::new(false),
             renderer: None,
             next_call: watch::Sender::new(config.telephony_mode),
@@ -149,6 +151,11 @@ impl CarManager {
     pub fn ready(&self) -> bool {
         self.0.ready.load(Ordering::Acquire)
     }
+    // C2A requires the car's display information before admitting an iPhone.
+    // CarLife supplies it during encoder initialization, before VIDEO_START.
+    pub(crate) fn carplay_ready(&self) -> bool {
+        self.ready() && self.0.video_ready.load(Ordering::Acquire)
+    }
     pub(crate) fn voice_ready(&self) -> bool {
         self.0.video_ready.load(Ordering::Acquire)
     }
@@ -217,8 +224,12 @@ impl CarManager {
         self.bind_diagnostics(monitor.diagnostics().clone());
         let weak = Arc::downgrade(&self.0);
         let _projection_led = crate::projection_led::ProjectionLed::start(move || {
-            weak.upgrade()
-                .map(|inner| CarManager(inner).phone_projection_active())
+            let car = CarManager(weak.upgrade()?);
+            Some(crate::projection_led::LedState {
+                // reset_session clears readiness before retiring the phone video.
+                projecting: car.phone_projection_active(),
+                car_ready: car.carplay_ready(),
+            })
         });
         let host = Host {
             link: self.clone(),
@@ -352,17 +363,27 @@ impl CarManager {
             .diagnostic_navigation_until_ms
             .store(0, Ordering::Release);
 
+        if let Some((control, _worker)) = inner.control.lock().expect("control mutex poisoned").take() {
+            // Serialize retirement with SETUP/RECORD and stream creation, including
+            // requests already queued when the transport went away.
+            let phones = control
+                .phones
+                .lock()
+                .expect("phone sessions mutex poisoned")
+                .take()
+                .expect("active HU");
+            for (phone, session) in phones {
+                session.close(RtspError::UnexpectedState("CarLife session disconnected".into()));
+                self.release_phone(phone);
+            }
+        }
         self.reset_speech();
         let mut source = inner
             .video_source
             .lock()
             .expect("video source mutex poisoned");
-        source.last_phone_idr = None;
-        source.displaying = DisplaySource::None;
-        source.ui_touches = 0;
-        inner
-            .idr_requested
-            .store(source.screen_open(), Ordering::Release);
+        *source = VideoSource::default();
+        inner.idr_requested.store(false, Ordering::Release);
         inner.input.retire();
     }
 
@@ -419,16 +440,36 @@ use crate::audio::{
 };
 
 impl CarManager {
-    pub(crate) fn control(&self, monitor: Monitor) -> Control {
+    pub(crate) fn control(&self) -> Option<Control> {
+        let control = self.0.control.lock().expect("control mutex poisoned");
+        if self.carplay_ready() {
+            control.as_ref().map(|(channel, _)| channel.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn start_control(&self, monitor: Monitor) {
         let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
-        let link = self.clone();
-        tokio::spawn(async move {
+        let control = Control {
+            tx,
+            phones: Arc::new(Mutex::new(Some(Default::default()))),
+        };
+        let phones = control.phones.clone();
+        let weak = Arc::downgrade(&self.0);
+        let worker = catplay_util::spawn(async move {
             while let Some(Request { phone, op, done }) = rx.recv().await {
+                let Some(inner) = weak.upgrade() else { break };
+                let link = CarManager(inner);
+                let mut active = phones.lock().expect("phone sessions mutex poisoned");
+                let Some(phones) = active.as_mut() else { break };
                 match op {
                     TxAdapterOp::Setup => link.open_phone(phone),
                     TxAdapterOp::Record => link.record_phone(phone),
                     TxAdapterOp::Release => {
-                        link.release_phone(phone);
+                        if phones.remove(&phone).is_some() {
+                            link.release_phone(phone);
+                        }
                     }
                     TxAdapterOp::Speech(mode) => link.speech_mode(phone, mode),
                     TxAdapterOp::Screen(reply) => respond(phone, reply, Box::new(Screen::new(link.clone(), monitor.clone(), phone))),
@@ -459,7 +500,7 @@ impl CarManager {
                 }
             }
         });
-        tx
+        *self.0.control.lock().expect("control mutex poisoned") = Some((control, worker));
     }
 }
 fn respond<T>(phone: u64, reply: tokio::sync::oneshot::Sender<T>, value: T) {

@@ -25,10 +25,7 @@ APPLICATION_BUNDLE_DIR=$BUNDLE_DIR/application
 APPLICATION_SOURCE=${P2L_APPLICATION_SOURCE:-$CATPLAY_SOURCE}
 IMAGE_NAME=${P2L_IMAGE:-p2l-base-image}
 case "$IMAGE_NAME" in p2l-base-image|p2l-carlife-image|p2l-carlife-lzma-image|p2l-carlife-zstd-image) ;; *) echo "Unknown P2L_IMAGE: $IMAGE_NAME" >&2; exit 2 ;; esac
-targets=("$IMAGE_NAME")
-if [ "$MACHINE_NAME" = ly2872 ]; then
-    targets+=(p2l-recovery-image)
-fi
+targets=("$IMAGE_NAME" p2l-recovery-image)
 # Application images record the Git revision and a fingerprint of the working tree.
 source_mode=--archive-root
 if [ -e "$CATPLAY_SOURCE/.git" ]; then source_mode=--git-root; fi

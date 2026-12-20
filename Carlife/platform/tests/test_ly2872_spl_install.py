@@ -195,7 +195,7 @@ class SplInstallTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_checks_export_before_hardware(self):
-        for key, value in (("boot_chain", "legacy"), ("board", "LY8952"), ("temporary_ram_runtime", True)):
+        for key, value in (("boot_chain", "legacy"), ("board", "UNKNOWN"), ("temporary_ram_runtime", True)):
             self.export(self.spl, self.fit)
             self.manifest[key] = value
             self.save_manifest()
@@ -249,6 +249,15 @@ class SplInstallTests(unittest.TestCase):
             self.invoke(self.install + self.write)
         self.assertFalse(self.output.exists())
         self.assertEqual(self.io, [])
+
+    def test_identical_spl_only_writes_payload(self):
+        self.device()
+        self.flash[:FIT_OFFSET] = self.spl.ljust(FIT_OFFSET, b"\xff")
+        plan = self.invoke(self.install + self.write)
+        self.assertTrue(plan["readback_verified"])
+        self.assertEqual(plan["writes"], [{"offset": FIT_OFFSET, "bytes": PERSIST - FIT_OFFSET}])
+        self.assertEqual(self.io, [("read", 0, SIZE), ("write", FIT_OFFSET, PERSIST - FIT_OFFSET),
+                                   ("read", FIT_OFFSET, PERSIST - FIT_OFFSET), ("read", 0, SIZE)])
 
     def test_install_then_rollback_preserves_current_persist(self):
         self.device()

@@ -769,3 +769,22 @@ fn navigation_activity_precedes_maneuver_and_subscription_and_stops_on_expiry() 
     assert_eq!(mapper.maneuver_update(&maneuver(7, 2), expiry).unwrap(), None);
     assert!(!mapper.navigation_active(expiry));
 }
+
+impl MetadataAdapter {
+    pub(crate) fn navigation_snapshot(&self, now: Instant) -> [Option<HostNavigation>; 2] {
+        let route = &self.route;
+        let Some(id) = route.id.filter(|_| !route.stale(now)) else {
+            return [None, None];
+        };
+        let turn = match &route.card {
+            TurnCard::Current(_, turn) if !route.empty(now) => Some(HostNavigation::TurnChanged(id, turn.clone())),
+            _ => None,
+        };
+        [Some(HostNavigation::RouteStarted(id)), turn]
+    }
+
+    pub(crate) fn playing_snapshot(&self) -> [Option<NowPlaying>; 2] {
+        let info = (self.track != Track::default()).then(|| NowPlaying::Track(self.track.clone()));
+        [info, self.elapsed_ms.map(position)]
+    }
+}

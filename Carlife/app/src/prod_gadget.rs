@@ -14,7 +14,7 @@ use catplay_carplay::carplay_rx::{AirPlayReceiverSink, sink::AirPlayServerShared
 use catplay_carplay_rx_gadget::CarPlayWirelessGadget;
 use catplay_hap::HomekitStorageRef;
 use catplay_mfi::MfiDeficeRef;
-use catplay_util::{AsyncShutdown, EventReconciler};
+use catplay_util::{AsyncShutdown, EventReconciler, Reconciler};
 use std::{
     path::PathBuf,
     sync::{Arc, RwLock},
@@ -89,13 +89,13 @@ fn pairing_reset_channel() -> (web::ErasePairings, mpsc::Receiver<PairingResetRe
 }
 
 async fn erase_ingress_pairings<T: AirPlayReceiverSink>(
-    receiver: &mut CarPlayWirelessGadget<T>,
+    receiver: &mut Option<Reconciler<CarPlayWirelessGadget<T>>>,
     homekit: &HomekitStorageRef,
     remove_bluetooth_pairings: impl std::future::Future<Output = AppResult<usize>>,
 ) -> AppResult<usize> {
     // The server awaits all accepted RTSP sessions before returning, so neither
     // pending HomeKit pairing nor the BT reconnect cache can race file deletion.
-    receiver.stop_for_pairing_reset().await;
+    receiver.take().shutdown().await;
     let removed = remove_bluetooth_pairings.await?;
     for id in homekit.paired_ids() {
         homekit
@@ -129,7 +129,6 @@ pub async fn run(
     diagnostics.set_status("configuration", serde_json::json!({"network_requires_system_apply": desired.network_requires_system_apply(&config),"requires_restart":false,"applied_network":{"ssid":config.ssid,"iface":config.iface,"wifi_channel":config.wifi_channel},"network_source":"system-provided c2a Wi-Fi snapshot","live_fields":["telephony_mode"]}));
     let link = CarManager::with_renderer((*config).clone(), renderer);
     let shared = AirPlayServerShared::new();
-    let control = link.control(monitor.clone());
     let mut receiver = CarPlayWirelessGadget::new(
         homekit.clone(),
         Some(mfi.clone()),
@@ -151,7 +150,8 @@ pub async fn run(
         {
             let config = config.clone();
             let monitor = monitor.clone();
-            move || Receiver::new(monitor.clone(), mfi.clone(), config.clone(), control.clone())
+            let link = link.clone();
+            move || Receiver::new(monitor.clone(), mfi.clone(), config.clone(), link.control())
         },
     );
     receiver.child_mut().set_bluetooth_file_transfer(false);
@@ -181,7 +181,7 @@ pub async fn run(
     let ingress = async {
         let mut bluez = BluezManager::new();
         let mut retry_agent_at = None;
-        let mut ingress_paused = false;
+        let mut receiver = Some(receiver);
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let result: AppResult<()> = async {
@@ -192,10 +192,9 @@ pub async fn run(
                         if *ingress_shutdown.borrow() { return Ok(()); }
                     }
                     Some(reply) = pairing_resets.recv() => {
-                        ingress_paused = true;
                         bluez.unregister_pin_agent();
                         link.pairing().sync(None);
-                        let result = erase_ingress_pairings(receiver.child_mut(), &homekit, async {
+                        let result = erase_ingress_pairings(&mut receiver, &homekit, async {
                             BluezManager::new()
                                 .remove_paired_devices(&wireless.hci)
                                 .await
@@ -208,14 +207,16 @@ pub async fn run(
                             log::warn!("deliver wireless pairing erase result to Web requester: receiver closed; result={result:?}");
                         }
                     }
-                    _ = tick.tick() => {
-                        if ingress_paused { continue; }
-                        receiver.child_mut().set_invites_blocked(!link.ready());
+                    _ = tick.tick(), if receiver.is_some() => {
+                        let receiver = receiver.as_mut().expect("wireless ingress enabled");
+                        receiver.child_mut().set_invites_blocked(!link.carplay_ready());
                         if let Err(error) = receiver.reconcile().await {
                             monitor.error("reconcile official CarPlay wireless ingress", &error);
                         }
+                        // C2A owns the PIN agent for the lifetime of the car overlay.
                         let active = bluez.is_pin_agent_active();
-                        if pairing_setup_due(active, retry_agent_at, tokio::time::Instant::now()) {
+                        let car = link.control();
+                        if car.is_some() && pairing_setup_due(active, retry_agent_at, tokio::time::Instant::now()) {
                             let result = async {
                                 if !active {
                                     bluez.register_pin_agent().await?;
@@ -232,7 +233,14 @@ pub async fn run(
                                 }
                             };
                         }
-                        link.pairing().sync(bluez.get_active_pairing_request());
+                        // The HU may have disconnected during the BlueZ calls above.
+                        if car.is_some_and(|car| car.is_active()) {
+                            link.pairing().sync(bluez.get_active_pairing_request());
+                        } else {
+                            bluez.unregister_pin_agent();
+                            retry_agent_at = None;
+                            link.pairing().sync(None);
+                        }
                     }
                 }
             }

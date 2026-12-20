@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+#include "sun8i-v853.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	aliases {
+		serial0 = &uart0;
+		serial2 = &uart2;
+		i2c3 = &i2c3;
+	};
+
+	chosen {
+		bootargs = "root=/dev/initrd rootfstype=erofs ro init=/sbin/p2l-init console=ttyS0,115200 loglevel=5 clk_ignore_unused panic=0";
+		stdout-path = "serial0:115200n8";
+		linux,initrd-start = <0x43400000>;
+		/* The image exporter replaces this end address using the EROFS size. */
+		linux,initrd-end = <0x43d5e000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Above initrd and loader scratch, below the loader's translation
+		 * table. Keep the normal RAM mapping for ramoops on ARM.
+		 */
+		ramoops@43f80000 {
+			compatible = "ramoops";
+			reg = <0x43f80000 0x20000>;
+			record-size = <0x8000>;
+			console-size = <0x10000>;
+			max-reason = <4>; /* Include orderly restarts. */
+		};
+	};
+
+	reg_vcc_3v3: reg-vcc3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	wifi_pwrseq: wifi-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&pio 4 8 GPIO_ACTIVE_LOW>; /* PE8 */
+		clocks = <&ccu CLK_FANOUT0>;
+		clock-names = "ext_clock";
+		assigned-clocks = <&ccu CLK_FANOUT0>;
+		assigned-clock-parents = <&rtc CLK_OSC32K>;
+		post-power-on-delay-ms = <200>;
+	};
+};
+
+&dcxo {
+	clock-frequency = <24000000>;
+};
+
+/* MFi is accessed from userspace through /dev/i2c-3. */
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_ph13_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+};
+
+&i2c3_ph13_pins {
+	bias-pull-up;
+};
+
+&mbus {
+	status = "disabled";
+};
+
+&mmc1 {
+	/delete-property/ mmc-ddr-1_8v;
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc1_pins>;
+	bus-width = <4>;
+	max-frequency = <50000000>;
+	non-removable;
+	no-sd;
+	no-mmc;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	mmc-pwrseq = <&wifi_pwrseq>;
+	vmmc-supply = <&reg_vcc_3v3>;
+	vqmmc-supply = <&reg_vcc_3v3>;
+	status = "okay";
+};
+
+&pio {
+	uart2_pe10_pins: uart2-pe10-pins {
+		pins = "PE10", "PE11", "PE12", "PE13";
+		function = "uart2";
+		allwinner,pinmux = <6>;
+		bias-pull-up;
+	};
+};
+
+&reboot_mode {
+	/* Inherit mode-normal (1) and mode-usb (FEL) from sun8i-v853.dtsi. */
+	status = "okay";
+};
+
+&spi0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi0_pins>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <50000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			u5a-loader@0 {
+				label = "u5a-loader";
+				reg = <0x000000 0x080000>;
+				read-only;
+			};
+
+			u5a-system@80000 {
+				label = "u5a-system";
+				reg = <0x080000 0xe80000>;
+			};
+
+			persist@f00000 {
+				label = "persist";
+				reg = <0xf00000 0x100000>;
+			};
+		};
+	};
+};
+
+&spi3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi3_pins>;
+	status = "okay";
+
+	led@0 {
+		compatible = "p2l,ly2872-led";
+		reg = <0>;
+		spi-max-frequency = <3125000>;
+	};
+};
+
+&spi3_pins {
+	/* Leave PH13 and PH14 to I2C3. */
+	pins = "PH11", "PH12";
+};
+
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_ph9_pins>;
+	status = "okay";
+};
+
+&uart0_ph9_pins {
+	bias-pull-up;
+};
+
+&uart2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart2_pe10_pins>;
+	uart-has-rtscts;
+	status = "okay";
+};
+
+&usbphy {
+	status = "okay";
+};
+
+/* Native sunxi restart handler. */
+&wdt {
+	status = "okay";
+};

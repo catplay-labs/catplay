@@ -255,8 +255,13 @@ async fn full_command_queue_retries_init_tail_and_stop_in_order() {
 }
 
 #[tokio::test]
-async fn reconnect_resumes_live_siri_capture_and_discards_previous_ch5_output() {
-    let mut h = setup(TelephonyMode::DuplexCh5).await;
+async fn reconnect_retires_live_siri_capture_and_ch5_output() {
+    let (mut h, _phone) = bound_hu(Config {
+        telephony_mode: TelephonyMode::DuplexCh5,
+        siri_reply_channel: SiriReplyChannel::Ch5Duplex,
+        ..Default::default()
+    })
+    .await;
     h.listen(2).await;
     h.mode(Speaking);
     h.link.push_speech(2, &[55; 330]);
@@ -267,16 +272,12 @@ async fn reconnect_resumes_live_siri_capture_and_discards_previous_ch5_output() 
     let handle = h.link.session().unwrap();
     drop(h.peer);
     handle.closed().await;
-    h.link.reset_session();
     h.peer = Peer::connect(&h.link).await;
-    h.drive();
-    audio(&mut h, id::MIC_RECOG_START).await;
     h.link.push_speech(2, &[88; 320]);
     h.drive();
-    audio(&mut h, id::VR_INIT).await;
-    let data = audio(&mut h, id::VR_DATA).await;
-    assert_eq!(data.timestamp_ms, Some(0));
-    assert_eq!(data.body, 88i16.to_le_bytes().repeat(320));
+    assert!(!h.link.recording());
+    assert!(!h.link.speech_microphone(2, Some(&mut [0; 160])));
+    assert!(h.link.arbiter().voice().stream.is_none());
 }
 
 #[tokio::test]
@@ -531,8 +532,13 @@ async fn late_recorder_can_pause_and_resume_behind_a_rejected_pcm_without_reopen
 }
 
 #[tokio::test]
-async fn reconnect_reuses_live_call_override_and_discards_stalled_output_and_capture() {
-    let mut h = setup(TelephonyMode::DuplexCh5).await;
+async fn reconnect_retires_live_call_and_discards_stalled_output_and_capture() {
+    let (mut h, _phone) = bound_hu(Config {
+        telephony_mode: TelephonyMode::DuplexCh5,
+        siri_reply_channel: SiriReplyChannel::Ch5Duplex,
+        ..Default::default()
+    })
+    .await;
     let link = h.link.clone();
     let mut mic = RecorderRequest::new(&link, 1, 3, Role::Telephony);
     assert!(!mic.read(Duration::ZERO, &mut [0; 160]));
@@ -554,26 +560,14 @@ async fn reconnect_reuses_live_call_override_and_discards_stalled_output_and_cap
     let handle = link.session().unwrap();
     drop(h.peer);
     handle.closed().await;
-    link.reset_session();
     h.peer = Peer::connect(&link).await;
-    h.drive();
-    audio(&mut h, id::MIC_RECOG_START).await;
-    vr_call_init(&mut h).await;
-    let mut samples = [1; 160];
-    assert!(mic.read(Duration::ZERO, &mut samples));
-    assert_eq!(samples, [0; 160]);
+    assert!(!mic.read(Duration::ZERO, &mut [0; 160]));
     pcm.write(&[81; 320]);
     call.on_event(AddedDataToRing);
     h.drive();
-    let data = audio(&mut h, id::VR_DATA).await;
-    assert_eq!(data.timestamp_ms, Some(0));
-    assert_eq!(data.body, 81i16.to_le_bytes().repeat(320));
-    call.on_event(Stop);
-    drop(mic);
-    h.drive();
-    audio(&mut h, id::VR_STOP).await;
-    audio(&mut h, id::MIC_RECORD_END).await;
-    vr_call_end(&mut h).await;
+    assert!(!link.recording());
+    assert!(!link.arbiter().voice().calls.busy());
+    assert!(link.arbiter().voice().retry.is_none());
 }
 
 #[tokio::test]

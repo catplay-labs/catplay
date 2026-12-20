@@ -1,36 +1,21 @@
 use super::*;
-use crate::{
-    config::Config, diagnostics::Diagnostics, monitor::Monitor, proxy_rpc::car_manager::peer::Peer, proxy_rpc::rx_bridge::Receiver,
-};
-use catplay_carplay::carplay_rx::AirPlayReceiverSink;
+use crate::test_support::{UnusedMfi, incoming, phone, rtsp};
+use crate::{config::Config, diagnostics::Diagnostics, monitor::Monitor, proxy_rpc::car_manager::peer::Peer};
+use catplay_carplay::{carplay_rx::AirPlayReceiverSink, rtsp_frame::RtspError};
 use catplay_csm::msg::*;
 use catplay_iap2_client::{CsmClient, CsmClientHandleRef, CsmRemote, CsmSessionBox, CsmSessionCallbacks, tokio::AsyncClient};
-use catplay_mfi::{MfiDevice, MfiResult};
 use catplay_util::AsyncShutdown;
 use openlife_md::{AssistantCommand, NextTurn, Position, RouteId, Track, proto, service as id, subscription};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
-struct UnusedMfi;
-impl MfiDevice for UnusedMfi {
-    fn protocol_major(&self) -> MfiResult<u8> {
-        unreachable!()
-    }
-    fn read_certificate(&self) -> MfiResult<Vec<u8>> {
-        unreachable!()
-    }
-    fn generate_challenge_response(&self, _: &[u8]) -> MfiResult<Vec<u8>> {
-        unreachable!()
-    }
-}
-
-fn phone(link: &CarManager, monitor: &Monitor) -> Receiver {
-    Receiver::new(
-        monitor.clone(),
-        Arc::new(UnusedMfi),
-        Arc::new(Config::default()),
-        link.control(monitor.clone()),
-    )
+// Unit tests that consume an outlet directly need a control queue without
+// an OpenLife peer taking the same outlet.
+fn start_control(link: &CarManager, monitor: &Monitor) {
+    use std::sync::atomic::Ordering;
+    link.start_control(monitor.clone());
+    link.0.ready.store(true, Ordering::Release);
+    link.0.video_ready.store(true, Ordering::Release);
 }
 
 fn fixture() -> (CarManager, Monitor, CsmClientHandleRef) {
@@ -193,6 +178,7 @@ async fn switching_apps_with_a_late_pause_keeps_the_current_media_stream_running
 #[tokio::test]
 async fn iap2_before_record_survives_screen_stop_and_shutdown_clears_before_drop() {
     let (link, monitor, handle) = fixture();
+    start_control(&link, &monitor);
     let mut rx = link.0.outlet.take_playing().unwrap();
     let mut receiver = phone(&link, &monitor);
     let mut nav = receiver.open_iap2().await.unwrap();
@@ -218,6 +204,7 @@ async fn iap2_before_record_survives_screen_stop_and_shutdown_clears_before_drop
 async fn replacement_fences_old_deltas_shutdown_and_drop_even_on_same_receiver() {
     for same_receiver in [false, true] {
         let (link, monitor, handle) = fixture();
+        start_control(&link, &monitor);
         let mut rx = link.0.outlet.take_playing().unwrap();
         let mut first = phone(&link, &monitor);
         first.on_record().await.unwrap();
@@ -275,75 +262,119 @@ fn record_without_iap2_does_not_publish_or_clear_a_replacement() {
 }
 
 #[tokio::test]
-async fn new_honda_session_shows_the_latest_offline_turn() {
-    let (link, monitor, handle) = fixture();
-    let mut receiver = phone(&link, &monitor);
-    let mut nav = receiver.open_iap2().await.unwrap();
-    guide(&mut nav, &handle, 300).await;
-    guide(&mut nav, &handle, 55).await;
+async fn disconnect_closes_pending_setup_and_rejects_old_handshakes_after_immediate_reconnect() {
+    let (link, monitor, _) = fixture();
+    let mut offline = incoming(&link, &monitor);
+    let peer = Peer::connect(&link).await;
+    let mut pending = incoming(&link, &monitor);
+    let old_car = link.control().unwrap();
+    assert!(old_car.is_active());
+    let mut setup = incoming(&link, &monitor);
+    let (handle, mut closed) = rtsp();
+    setup.init(handle).unwrap();
+    let session = link.session().unwrap();
+    drop(peer);
+    session.closed().await;
+    assert!(matches!(closed.try_next(), Ok(Some(RtspError::UnexpectedState(_)))));
 
-    let mut peer = Peer::connect(&link).await;
-    let modules = subscription::encode(&[openlife_md::Subscription {
-        module: subscription::TURN_BY_TURN,
-        supported: None,
-        frequency: None,
-    }]);
-    peer.send(id::HU_DATA_SUBSCRIBE_START, &modules).await;
-    let turn = NextTurn::decode_time(&peer.expect(id::NEXT_TURN).await.body).unwrap();
-    assert_eq!((turn.action, turn.next_turn, turn.remaining_distance), (1, 3, 55));
-}
-
-#[tokio::test]
-async fn restore_respects_route_and_turn_expiry_before_the_next_tick() {
-    let (link, monitor, handle) = fixture();
-    let mut receiver = phone(&link, &monitor);
-    let mut nav = receiver.open_iap2().await.unwrap();
-    guide(&mut nav, &handle, 300).await;
-    let mut state = link.metadata_state();
-    let now = Instant::now();
-    let empty = RouteGuidanceUpdate {
-        route_guidance_maneuver_current_list: Some(vec![].into()),
-        ..Default::default()
-    };
-    state.adapter.route_update(&empty, now).unwrap();
-    let snapshot = |seconds| {
-        state
-            .adapter
-            .navigation_snapshot(now + Duration::from_secs(seconds))
-    };
+    let _next = Peer::connect(&link).await;
+    assert!(!old_car.is_active());
+    assert!(link.control().unwrap().is_active());
+    tokio::time::timeout(Duration::from_secs(1), catplay_util::EventSleeper::sleep(&mut pending))
+        .await
+        .expect("idle pre-SETUP socket must wake on HU disconnect")
+        .expect("control queue closed");
     assert!(matches!(
-        snapshot(0),
-        [Some(HostNavigation::RouteStarted(_)), Some(HostNavigation::TurnChanged(..))]
+        catplay_util::EventReconciler::reconcile(&mut pending).await,
+        Err(RtspError::Closed)
     ));
-    assert!(matches!(snapshot(3), [Some(HostNavigation::RouteStarted(_)), None]));
-    assert_eq!(snapshot(180), [None, None]);
+    for receiver in [&mut offline, &mut pending] {
+        let (handle, mut closed) = rtsp();
+        assert!(receiver.init(handle).is_err());
+        assert!(matches!(closed.try_next(), Ok(Some(RtspError::UnexpectedState(_)))));
+    }
+    assert!(setup.on_initial_setup().await.is_err());
+    assert!(setup.on_record().await.is_err());
+    assert!(link.0.video_source.lock().unwrap().receiver.is_none());
 }
 
 #[tokio::test]
-async fn restore_only_replays_metadata_from_the_current_phone() {
-    let (link, monitor, handle) = fixture();
+async fn disconnect_cancels_an_already_queued_record() {
+    let (link, monitor, _) = fixture();
+    let peer = Peer::connect(&link).await;
     let mut receiver = phone(&link, &monitor);
+    receiver.on_initial_setup().await.unwrap();
+    let record = receiver.on_record();
+    tokio::pin!(record);
+    // Poll through submission without yielding to the control task.
+    tokio::select! {
+        biased;
+        result = &mut record => panic!("RECORD completed before dispatch: {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    link.reset_session();
+    assert!(matches!(record.await, Err(RtspError::Closed)));
+    assert!(link.0.video_source.lock().unwrap().owner.is_none());
+    drop(peer);
+}
+
+#[tokio::test]
+async fn pause_preserves_phone_but_disconnect_retires_stream_and_metadata_before_old_shutdown() {
+    use std::sync::atomic::Ordering;
+    let (link, monitor, handle) = fixture();
+    let mut peer = Peer::connect(&link).await;
+    let mut receiver = incoming(&link, &monitor);
+    let (rtsp, mut closed) = rtsp();
+    receiver.init(rtsp).unwrap();
+    receiver.on_initial_setup().await.unwrap();
     let mut nav = receiver.open_iap2().await.unwrap();
     guide(&mut nav, &handle, 300).await;
-    music(&mut nav, &handle, "first").await;
-    music(&mut nav, &handle, "latest").await;
-    let mut rx = link.0.outlet.take_playing().unwrap();
-    assert!(rx.is_empty());
-    link.restore_metadata();
-    assert_music(&mut rx, "latest");
+    music(&mut nav, &handle, "old").await;
+    receiver.on_record().await.unwrap();
+    let owner = link.0.video_source.lock().unwrap().owner.unwrap();
+    link.phone_screen_started(owner, 7);
+    let frame = bytes::Bytes::from_static(&[0, 0, 0, 1, 0x65, 1]);
+    link.phone_video(owner, 7, frame.clone(), 1, true);
+    assert_eq!(peer.expect(id::VIDEO_DATA).await.body, frame);
+    peer.send(id::HU_VIDEO_ENCODER_PAUSE, &[]).await;
+    peer.send(id::HU_DATA_SUBSCRIBE, &turns()).await;
+    peer.expect(id::DATA_SUBSCRIBE_DONE).await;
+    assert!(!link.0.video_enabled.load(Ordering::Acquire));
+    assert!(link.carplay_ready());
+    assert!(link.metadata_state().route_active());
+    assert!(closed.try_next().is_err());
+    peer.send(id::HU_GO_TO_FOREGROUND, &[]).await;
+    peer.send(id::HU_DATA_SUBSCRIBE, &turns()).await;
+    peer.expect(id::DATA_SUBSCRIBE_DONE).await;
+    link.phone_video(owner, 7, frame.clone(), 2, true);
+    assert_eq!(peer.expect(id::VIDEO_DATA).await.body, frame);
+
+    let session = link.session().unwrap();
+    drop(peer);
+    session.closed().await;
+    assert!(matches!(closed.try_next(), Ok(Some(RtspError::UnexpectedState(_)))));
+    assert!(!link.metadata_state().route_active());
+    assert_eq!(link.metadata_state().adapter.playing_snapshot(), [None, None]);
+    let mut next = Peer::connect(&link).await;
+    assert!(link.0.video_source.lock().unwrap().receiver.is_none());
+    assert!(receiver.on_record().await.is_err());
+    assert!(receiver.open_iap2().await.is_none());
+    link.phone_screen_started(owner, 7);
+    link.phone_video(owner, 7, frame, 3, true);
+    guide(&mut nav, &handle, 100).await;
+    music(&mut nav, &handle, "stale").await;
+    assert_eq!(link.metadata_state().adapter.playing_snapshot(), [None, None]);
+    assert!(!link.metadata_state().route_active());
+    assert!(!link.0.video_source.lock().unwrap().phone_ready());
+    assert_no_turn_replay(&mut next).await;
+    let mut fresh = phone(&link, &monitor);
+    fresh.on_initial_setup().await.unwrap();
+    fresh.on_record().await.unwrap();
+    let new_owner = link.0.video_source.lock().unwrap().owner.unwrap();
+    assert_ne!(new_owner, owner);
+    receiver.shutdown().await;
     drop(nav);
-    assert_cleared(&mut rx);
-    link.restore_metadata();
-    let mut replacement = phone(&link, &monitor);
-    let _fresh = replacement.open_iap2().await.unwrap();
-    link.restore_metadata();
-    assert!(rx.is_empty());
-    assert_eq!(
-        link.metadata_state()
-            .adapter
-            .navigation_snapshot(Instant::now()),
-        [None, None]
-    );
+    assert_eq!(link.0.video_source.lock().unwrap().owner, Some(new_owner));
 }
 
 #[tokio::test]
@@ -508,10 +539,10 @@ async fn full_queue_retries_pending_hide_and_arrival_without_another_phone_updat
     let (link, monitor, handle) = fixture();
     link.bind_diagnostics(monitor.diagnostics().clone());
     monitor.diagnostics().set_debug(true);
+    let mut peer = Peer::connect(&link).await;
     let mut receiver = phone(&link, &monitor);
     let mut nav = receiver.open_iap2().await.unwrap();
     guide(&mut nav, &handle, 20).await;
-    let mut peer = Peer::connect(&link).await;
     peer.send(id::HU_DATA_SUBSCRIBE_START, &turns()).await;
     peer.expect(id::NEXT_TURN).await;
 
@@ -577,9 +608,9 @@ async fn full_queue_withdraws_the_old_phone_then_shows_only_the_latest_turn() {
     monitor.diagnostics().set_debug(true);
     // Open synchronously so the peer cannot drain the FIFO during replacement.
     let open = |phone| -> CsmSessionBox { Box::new(NavSession::new(Arc::new(UnusedMfi), monitor.clone(), link.clone(), phone)) };
+    let mut peer = Peer::connect(&link).await;
     let mut old = open(1);
     guide(&mut old, &handle, 300).await;
-    let mut peer = Peer::connect(&link).await;
     peer.send(id::HU_DATA_SUBSCRIBE_START, &turns()).await;
     peer.expect(id::NEXT_TURN).await;
 
@@ -629,10 +660,10 @@ async fn full_queue_withdraws_the_old_phone_then_shows_only_the_latest_turn() {
 #[tokio::test]
 async fn reconnect_discards_an_unsent_hide_from_the_previous_session() {
     let (link, monitor, handle) = fixture();
+    let mut peer = Peer::connect(&link).await;
     let mut receiver = phone(&link, &monitor);
     let mut nav = receiver.open_iap2().await.unwrap();
     guide(&mut nav, &handle, 300).await;
-    let mut peer = Peer::connect(&link).await;
     peer.send(id::HU_DATA_SUBSCRIBE_START, &turns()).await;
     peer.expect(id::NEXT_TURN).await;
     fill_host_queue(&link);
@@ -642,7 +673,6 @@ async fn reconnect_discards_an_unsent_hide_from_the_previous_session() {
     let session = link.session().unwrap();
     drop(peer);
     session.closed().await;
-    link.reset_session();
 
     // Reconnect before the next tick. The new HU has no visible card to hide.
     let mut peer = Peer::connect(&link).await;
@@ -650,11 +680,18 @@ async fn reconnect_discards_an_unsent_hide_from_the_previous_session() {
     expect_marker(&mut peer).await;
     assert_no_turn_replay(&mut peer).await;
     link.drive_metadata().unwrap();
+    guide(&mut nav, &handle, 77).await;
+    assert_no_turn_replay(&mut peer).await;
+    let mut fresh = phone(&link, &monitor);
+    let mut nav = fresh.open_iap2().await.unwrap();
     guide(&mut nav, &handle, 50).await;
-    assert_eq!(
-        next_hud_message(&mut peer).await.body,
-        proto::module_status(proto::NAVI_MODULE, proto::NAVI_RUNNING)
-    );
+    // A fresh route announces navigation and then focuses the first card.
+    for _ in 0..2 {
+        assert_eq!(
+            next_hud_message(&mut peer).await.body,
+            proto::module_status(proto::NAVI_MODULE, proto::NAVI_RUNNING)
+        );
+    }
     let shown = NextTurn::decode_time(&next_hud_message(&mut peer).await.body).unwrap();
     assert_eq!((shown.action, shown.remaining_distance), (1, 50));
 }
@@ -702,10 +739,10 @@ async fn honda_focuses_before_first_show_then_updates_across_a_split_turn() {
 async fn arrival_hides_then_idles_navi_before_the_final_prompt_finishes() {
     use openlife_md::Navi;
     let (link, monitor, handle) = fixture();
+    let mut peer = Peer::connect(&link).await;
     let mut receiver = phone(&link, &monitor);
     let mut nav = receiver.open_iap2().await.unwrap();
     guide(&mut nav, &handle, 20).await;
-    let mut peer = Peer::connect(&link).await;
     peer.send(id::HU_DATA_SUBSCRIBE_START, &turns()).await;
     let shown = NextTurn::decode_time(&peer.expect(id::NEXT_TURN).await.body).unwrap();
     assert_eq!(shown.action, 1);
@@ -768,38 +805,6 @@ async fn arrival_hides_then_idles_navi_before_the_final_prompt_finishes() {
     .unwrap();
 }
 
-#[tokio::test]
-async fn reconnect_does_not_deliver_a_route_withdrawn_during_handshake() {
-    let (link, monitor, handle) = fixture();
-    let mut peer = Peer::new(&link).await;
-    tokio::task::yield_now().await;
-    assert!(link.0.session.lock().unwrap().is_some());
-    let mut receiver = phone(&link, &monitor);
-    let mut nav = receiver.open_iap2().await.unwrap();
-    for distance in (100..112).rev() {
-        guide(&mut nav, &handle, distance).await;
-    }
-    drop(nav);
-    peer.send(id::HU_PROTOCOL_VERSION, &[8, 2, 16, 0]).await;
-    peer.expect(id::MD_INFO).await;
-    peer.send(id::HU_STATISTIC_INFO, b"\x22\x0820772104").await;
-    peer.expect(id::MODULE_STATUS).await;
-    peer.send(id::HU_DATA_SUBSCRIBE_START, &turns()).await;
-    let stale = tokio::time::timeout(Duration::from_millis(350), async {
-        loop {
-            let message = peer.next().await;
-            if message.service_type == id::NEXT_TURN
-                || (message.service_type == id::MODULE_STATUS
-                    && message.body == proto::module_status(proto::NAVI_MODULE, proto::NAVI_RUNNING))
-            {
-                break message;
-            }
-        }
-    })
-    .await;
-    assert!(stale.is_err(), "stale route: {stale:?}");
-}
-
 fn timeline_fields<'a>(snapshot: &'a serde_json::Value, event: &str) -> Vec<&'a serde_json::Value> {
     snapshot["events"]
         .as_array()
@@ -813,6 +818,7 @@ fn timeline_fields<'a>(snapshot: &'a serde_json::Value, event: &str) -> Vec<&'a 
 #[tokio::test]
 async fn navigation_timeline_preserves_delta_presence_filters_and_redacts_text() {
     let (link, monitor, handle) = fixture();
+    start_control(&link, &monitor);
     let diagnostics = monitor.diagnostics();
     link.bind_diagnostics(diagnostics.clone());
     let mut receiver = phone(&link, &monitor);
@@ -894,7 +900,7 @@ async fn navigation_timeline_preserves_delta_presence_filters_and_redacts_text()
 }
 
 #[tokio::test]
-async fn navigation_timeline_tracks_replacement_retry_and_closed_fifo() {
+async fn navigation_timeline_tracks_replacement_retry_and_session_retirement() {
     let (link, monitor, handle) = fixture();
     let diagnostics = monitor.diagnostics();
     link.bind_diagnostics(diagnostics.clone());
@@ -938,20 +944,16 @@ async fn navigation_timeline_tracks_replacement_retry_and_closed_fifo() {
     let session = link.session().unwrap();
     drop(peer);
     session.closed().await;
-    // During reconnect ready is published before restore_metadata binds the next FIFO.
-    link.0
-        .ready
-        .store(true, std::sync::atomic::Ordering::Release);
     drop(nav);
+    assert!(!link.metadata_state().route_active());
     let snapshot = diagnostics.timeline_snapshot();
-    let attempts = timeline_fields(&snapshot, "navigation.enqueue");
-    assert_eq!(attempts[3]["kind"], "SourceChanged");
-    assert_eq!(attempts[3]["result"], "closed");
+    assert_eq!(timeline_fields(&snapshot, "navigation.enqueue").len(), 3);
 }
 
 #[tokio::test]
 async fn navigation_timeline_distinguishes_empty_list_timeout_and_stale_route() {
     let (link, monitor, handle) = fixture();
+    start_control(&link, &monitor);
     let mut receiver = phone(&link, &monitor);
     let mut nav = receiver.open_iap2().await.unwrap();
     link.bind_diagnostics(monitor.diagnostics().clone());

@@ -17,7 +17,7 @@ class Ly2872RecoveryTests(unittest.TestCase):
         recipe = (LAYER / "recipes-system/images/p2l-recovery-image.bb").read_text()
         self.assertIn("inherit c2a-x-ro", recipe)
         self.assertNotIn("require p2l-base-image.bb", recipe)
-        self.assertIn('COMPATIBLE_MACHINE = "^ly2872$"', recipe)
+        self.assertIn('COMPATIBLE_MACHINE = "^(ly2872|ly8952)$"', recipe)
         self.assertIn('IMAGE_FSTYPES = "erofs-lz4hc"', recipe)
         self.assertIn('MACHINE_FIRMWARE = "carlinkit-otalib"', recipe)
         self.assertIn('PACKAGE_INSTALL:append = " busybox-udhcpd"', recipe)

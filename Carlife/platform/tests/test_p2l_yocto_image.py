@@ -66,6 +66,10 @@ class BuiltImageTests(unittest.TestCase):
             raise unittest.SkipTest("Run this file with --artifacts, --erofs-tool and --dtc")
         cls.manifest = json.loads((cls.artifacts / "p2l-base-manifest.json").read_text())
 
+        cls.machine = cls.manifest["machine"]
+        if cls.machine not in ("ly2872", "ly8952"):
+            raise ValueError(f"Unsupported board: {cls.machine}")
+
     def target(self, name):
         """Resolve absolute target symlinks inside the extracted filesystem."""
         pending = deque(PurePosixPath(name).parts)
@@ -139,7 +143,7 @@ class BuiltImageTests(unittest.TestCase):
         self.assertEqual(active_entries(self.root / "etc/inittab"),
                          active_entries(ROOT / "yocto/meta-p2l/recipes-core/busybox/files/inittab"))
         self.assertEqual(self.target("/usr/libexec/p2l/radio-start").read_bytes(),
-                         (ROOT / "yocto/boards/ly2872/radio-start").read_bytes())
+                         (ROOT / "yocto/boards" / self.machine / "radio-start").read_bytes())
         self.assertFalse(list((self.root / "etc/dropbear").glob("*_host_key")))
         self.assertFalse((self.root / "usr/sbin/p2l-field-log").exists())
         self.report["runtime_sources_match"] = True
@@ -181,21 +185,36 @@ class BuiltImageTests(unittest.TestCase):
         for name in ("regulatory.db", "regulatory.db.p7s"):
             path = self.target("/lib/firmware/" + name)
             self.assertGreater(path.stat().st_size, 0, str(path))
-        expected = {
-            "rtl8723fs_fw.bin": (46156, "69e8fb60844099be0bd1c65047f18b920db089423d0bae1281cd0312c6b01667"),
-            "rtl8723fs_config.bin": (33, "efa8915db59c5bc30aaa23e1f264656bbf425fcaf091db0954c27752a1d8f7a0"),
-        }
+        if self.machine == "ly8952":
+            folder = "/lib/firmware/aic8800_fw/SDIO/aic8800D80/"
+            required = {"aic8800_bsp.ko", "aic8800_fdrv.ko", "hci_uart.ko"}
+            expected = {
+                "aic_rf_calib.bin": (536, "dcc5027cca8944461d094390c4ea2a715b3cf113867d52f0f912e3f127ed901f"),
+                "aic_userconfig_8800d80.txt": (2724, "9778b573e0b76963da0235b4a738434784188c0bd1bc39bf97593364a79163a5"),
+                "fmacfw_8800d80_h_u02.bin": (341768, "6c197eacc6917e253c2085fd3b3da0879005d0ebe37ccde3bd4be38f261f9b4e"),
+                "fmacfw_8800d80_u02.bin": (341200, "d2c7b7ac0bf8682c976c0c2da34f204c9b2f1ef8821252c6348a3016bd638f24"),
+                "fw_adid_8800d80_u02.bin": (1708, "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56"),
+                "fw_patch_8800d80_u02.bin": (32700, "f0e2f5bbc17bc327ca7f1574ff55370dfd863d931514347bb4abc18a74f6218f"),
+                "fw_patch_8800d80_u02_ext0.bin": (16136, "ca738f5ea5aca6021c4f48b60ff35e835dfdaf072a8490e3ba8ba0a42440e3e5"),
+                "fw_patch_table_8800d80_u02.bin": (1384, "9decb77435b7e9713e33e32da483d683b7329ed93b672b2d1b134031d7da5f67"),
+            }
+        else:
+            folder = "/lib/firmware/rtl_bt/"
+            required = {"crc-ccitt.ko", "btrtl.ko", "hci_uart.ko", "8733bs.ko"}
+            expected = {
+                "rtl8723fs_fw.bin": (46156, "69e8fb60844099be0bd1c65047f18b920db089423d0bae1281cd0312c6b01667"),
+                "rtl8723fs_config.bin": (33, "efa8915db59c5bc30aaa23e1f264656bbf425fcaf091db0954c27752a1d8f7a0"),
+            }
         firmware = {}
         for name, (size, digest) in expected.items():
-            path = self.target("/lib/firmware/rtl_bt/" + name)
+            path = self.target(folder + name)
             self.assertEqual(path.stat().st_size, size)
             self.assertEqual(sha256(path), digest)
             firmware[name] = {"bytes": size, "sha256": digest}
         release = self.manifest["kernel_release"]
         directory = self.target("/lib/modules/" + release)
         modules = list(directory.rglob("*.ko"))
-        self.assertTrue({"crc-ccitt.ko", "btrtl.ko", "hci_uart.ko", "8733bs.ko"}
-                        <= {path.name for path in modules})
+        self.assertTrue(required <= {path.name for path in modules})
         depmod = (directory / "modules.dep").read_text()
         inventory = {}
         for path in modules:
@@ -217,11 +236,14 @@ class BuiltImageTests(unittest.TestCase):
         self.assertEqual(sha256(inventory), self.manifest["package_manifest"]["sha256"])
         packages = {line.split()[0] for line in inventory.read_text().splitlines()}
         self.assertTrue({"dbus-1", "bluez5", "hostapd", "iw", "wireless-regdb-static", "busybox-udhcpd", "dropbear",
-                         "android-tools-adbd", "p2l-runtime", "firmware-rtl8733bs", "p2l-usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web"} <= packages)
+                         "android-tools-adbd", "p2l-runtime", "p2l-usb-manager", "p2l-app", "p2l-device", "p2l-log-run", "p2l-system-web"} <= packages)
+        radio = {"aic8800", "aic8800-fw-aic8800d80", "aic8800-nvram"} if self.machine == "ly8952" else {"firmware-rtl8733bs"}
+        self.assertTrue(radio <= packages)
         self.assertFalse({"catplay", "lycarplay"} & packages)
         self.assertEqual(self.target("/etc/p2l/business").is_file(), "catplay-p2l" in packages)
         if "catplay-p2l" in packages:
             self.assertTrue(self.target("/usr/bin/catplay_c2a").is_file())
+            self.assertIn("[Policy]\nAutoEnable = false", self.target("/etc/p2l/bluetooth-main.conf").read_text())
             installed = json.loads(self.target("/usr/share/p2l/application-source.json").read_text())
             self.assertEqual(installed, self.manifest["business_application"]["source_snapshot"])
         else:
@@ -247,11 +269,19 @@ class BuiltImageTests(unittest.TestCase):
         self.assertEqual(int.from_bytes(ram["console-size"], "big"), 64 * 1024)
         self.assertEqual(int.from_bytes(ram["max-reason"], "big"), 4)
         self.report["ramoops"] = {"address": hex(addr), "bytes": size}
-        # The measured LY2872 factory DT assigns BT reset to PE7, high to run.
         bt = fdt_properties(dtb.read_bytes(), "/soc/serial@2500800/bluetooth")
-        gpio = struct.unpack(">IIII", bt["enable-gpios"])
-        self.assertEqual(gpio[1:], (4, 7, 0))
         pio = fdt_properties(dtb.read_bytes(), "/soc/pinctrl@2000000")
+        if self.machine == "ly8952":
+            self.assertEqual(bt["compatible"], b"aic,aic-bt\0")
+            self.assertEqual(int.from_bytes(bt["max-speed"], "big"), 500000)
+            self.assertIn("uart-has-rtscts", bt)
+            reset = fdt_properties(dtb.read_bytes(), "/reg-bt-rst")
+            self.assertNotIn("enable-active-high", reset)
+            gpio = struct.unpack(">IIII", reset["gpio"])
+            self.assertEqual(gpio[1:], (4, 7, 1))
+        else:
+            gpio = struct.unpack(">IIII", bt["enable-gpios"])
+            self.assertEqual(gpio[1:], (4, 7, 0))
         self.assertEqual(gpio[0], int.from_bytes(pio["phandle"], "big"))
         start = int.from_bytes(chosen["linux,initrd-start"], "big")
         end = int.from_bytes(chosen["linux,initrd-end"], "big")

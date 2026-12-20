@@ -1,0 +1,22 @@
+#!/bin/sh
+# The device tree binds AIC8800D80 to SDIO1 and the native AIC H4 serdev on UART2.
+set -eu
+# Load Wi-Fi/BSP first so BT patches download over SDIO before UART2 H4 attaches.
+wifi_status=0
+if modprobe aic8800_fdrv; then
+    ticks=0
+    while [ ! -e /sys/class/net/wlan0/address ]; do
+        if [ "$ticks" -ge 200 ]; then
+            echo "radio: wlan0 missing after 10s, starting Bluetooth independently" >&2
+            wifi_status=1
+            break
+        fi
+        usleep 50000
+        ticks=$((ticks + 1))
+    done
+else
+    wifi_status=$?
+    echo "radio: modprobe aic8800_fdrv failed ($wifi_status), starting Bluetooth independently" >&2
+fi
+modprobe hci_uart async_probe=1
+exit "$wifi_status"

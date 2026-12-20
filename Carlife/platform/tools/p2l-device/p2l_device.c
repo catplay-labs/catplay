@@ -244,14 +244,41 @@ static void factory_mac(char out[18]) {
     format_mac(data->data, out); free(data);
 #endif
 }
-static void default_name(const char *mac, char out[13]) {
-    snprintf(out, 13, "LynxAir-%c%c%c%c", mac[12], mac[13], mac[15], mac[16]);
+// AIC's SDIO driver reports 88:00:33:77:xx:xx as permanent even when
+// it generated the last two bytes randomly. Keep the reported address for
+// diagnostics, but use a local unicast address derived from the public SID.
+static void network_identity(const char *sid, const char *mac, char name[13], bool apply) {
+    if (strncmp(mac, "88:00:33:77:", 12)) {
+        snprintf(name, 13, "LynxAir-%c%c%c%c", mac[12], mac[13], mac[15], mac[16]);
+        return;
+    }
+    unsigned char addr[6] = {0x02};
+    for (int i = 0; i < 5; ++i)
+        addr[i + 1] = hex_digit(sid[22 + i * 2]) * 16 + hex_digit(sid[23 + i * 2]);
+    snprintf(name, 13, "LynxAir-%02X%02X", addr[4], addr[5]);
+    if (!apply) return;
+#ifdef P2L_TEST_FACTORY_MAC
+    char text[18];
+    snprintf(text, sizeof(text), "%02X:%02X:%02X:%02X:%02X:%02X", addr[0], addr[1], addr[2], addr[3], addr[4], addr[5]);
+    atomic_text(RUN, "test-wlan-address", text);
+#else
+    struct ifreq request = {0};
+    wifi_iface(request.ifr_name);
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) syserr("socket for WLAN address", request.ifr_name);
+    if (ioctl(fd, SIOCGIFHWADDR, &request) < 0) syserr("read WLAN address", request.ifr_name);
+    if (memcmp(request.ifr_hwaddr.sa_data, addr, sizeof(addr))) {
+        memcpy(request.ifr_hwaddr.sa_data, addr, sizeof(addr));
+        if (ioctl(fd, SIOCSIFHWADDR, &request) < 0) syserr("set SID-derived WLAN address", request.ifr_name);
+    }
+    checked_close(fd);
+#endif
 }
 static void status(const char *sid, bool output) {
     char serial[41], hostname[41], normalized[18], def[13];
     identity(sid, serial, hostname);
     char *mac = read_file(RUN "/factory-mac", 17, true, NULL);
-    if (mac) { parse_mac(mac, normalized); default_name(normalized, def); }
+    if (mac) { parse_mac(mac, normalized); network_identity(sid, normalized, def, false); }
     char *current = read_name(RUN "/current-name");
     char *desired = exists(RUN "/persist-ready") ? read_name(SYSTEM "/device-name") : NULL;
     const char *requested = desired ? desired : (mac ? def : NULL);
@@ -398,7 +425,7 @@ static char *replace_password(char *config, const char *key, const char *passwor
 static void network_init(const char *sid) {
     bool persistent = exists(RUN "/persist-ready");
     if (persistent || exists(P2L_ROOT "/etc/p2l/business")) require_persist();
-    char mac[18], def[13]; factory_mac(mac); default_name(mac, def);
+    char mac[18], def[13]; factory_mac(mac); network_identity(sid, mac, def, true);
     if (!exists(RUN "/name-snapshot-ready")) die("early-init name snapshot is unavailable");
     char *current = read_name(RUN "/current-name");
     char *desired = read_name(RUN "/boot-name");

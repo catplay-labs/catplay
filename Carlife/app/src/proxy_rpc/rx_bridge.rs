@@ -34,7 +34,7 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    pub fn new(monitor: Monitor, mfi: catplay_mfi::MfiDeficeRef, config: Arc<Config>, control: Control) -> Self {
+    pub fn new(monitor: Monitor, mfi: catplay_mfi::MfiDeficeRef, config: Arc<Config>, control: Option<Control>) -> Self {
         let session_id = monitor.audio_id();
         Self {
             tx: TxAdapter::new(session_id, control),
@@ -167,6 +167,7 @@ impl AirPlayReceiverSink for Receiver {
     }
 
     fn init(&mut self, session: AirPlayReceiverHandleRef) -> RtspResult<()> {
+        self.tx.init(&session)?;
         self.monitor
             .emit(json!({"event":"receiver_init", "iface":session.iface(), "wireless":session.is_wireless()}));
         self.session = Some(session);
@@ -321,9 +322,27 @@ fn role(stream: StreamType, audio: AudioType, duplex: bool) -> Role {
     }
 }
 
-impl EventSleeper for Receiver {}
+impl EventSleeper for Receiver {
+    async fn sleep(&mut self) -> Option<catplay_util::EventToken> {
+        // Before SETUP there is no RTSP handle to close. Wake the server
+        // when dropping this HU's worker closes the control queue.
+        self.tx.control.as_ref()?.tx.closed().await;
+        Some(catplay_util::EventToken::default())
+    }
+}
 impl EventReconciler for Receiver {
     type Error = RtspError;
+    async fn reconcile(&mut self) -> RtspResult<()> {
+        if self
+            .tx
+            .control
+            .as_ref()
+            .is_some_and(|car| car.tx.is_closed())
+        {
+            return Err(RtspError::Closed);
+        }
+        Ok(())
+    }
 }
 impl AsyncShutdown for Receiver {
     async fn shutdown(&mut self) {

@@ -81,6 +81,7 @@ pub struct AirPlayReceiver {
     task_queue_rx: mpsc::UnboundedReceiver<BoxFuture<'static, ()>>,
 
     #[sleep]
+    #[reconcile]
     #[shutdown]
     sink: AirPlayReceiverSinkBox,
     sink_had_init: bool,
@@ -574,6 +575,17 @@ impl AirPlayReceiver {
     async fn respond_info(&mut self, req: &RtspRequest, resp: &mut RtspResponse) -> RtspResult<()> {
         let mut bon = Self::bonjour(self.profile, self.homekit.clone(), self.mac_addr);
 
+        if let Ok(info) = req.get_plist::<InfoMessage>()
+            && info
+                .qualifier
+                .as_ref()
+                .is_some_and(|q| q.iter().any(|v| v == "txtAirPlay"))
+        {
+            self.sink.configure_bonjour(&mut bon);
+            return resp.set_plist(InfoMessageTxtAirPlayResponse {
+                txt_airplay: bon.to_rtsp_info_string().into(),
+            });
+        }
 
         let mut r = InfoMessageResponse {
             status_flags: AirPlayStatus::AUDIO,
@@ -583,7 +595,7 @@ impl AirPlayReceiver {
             } else {
                 vec![]
             },
-            device_id: bon.deviceid.clone(),
+            device_id: bon.deviceid,
             firmware_revision: "1.0".into(),
             hardware_revision: "1.0".into(),
             keep_alive_low_power: true,
@@ -608,20 +620,6 @@ impl AirPlayReceiver {
         Self::setup_audio_defaults(&mut r);
 
         self.sink.on_info(&mut r).await;
-        bon.features=r.features;
-        bon.model=r.model.clone();
-        if let Some(version)=&r.protocol_version{bon.protovers=version.clone();}
-        if let Ok(info) = req.get_plist::<InfoMessage>()
-            && info
-                .qualifier
-                .as_ref()
-                .is_some_and(|q| q.iter().any(|v| v == "txtAirPlay"))
-        {
-            return resp.set_plist(InfoMessageTxtAirPlayResponse {
-                txt_airplay: bon.to_rtsp_info_string().into(),
-            });
-        }
-
         self.modes = AirPlayModeState::new(&r.modes);
 
         if self.features.contains(AirPlayFeature::CAR) && Self::CARPLAY_FORCE_HEVC {
@@ -632,9 +630,7 @@ impl AirPlayReceiver {
 
     async fn respond_setup(&mut self, req: &RtspRequest, resp: &mut RtspResponse) -> RtspResult<()> {
         match self.state {
-            AirPlayReceiverState::InitialSetup => {
-                return self.respond_setup_initial(req, resp).await;
-            }
+            AirPlayReceiverState::InitialSetup => return self.respond_setup_initial(req, resp).await,
             AirPlayReceiverState::PreRecord | AirPlayReceiverState::PostRecord => {}
             _ => return Err(HttpStatus::BadRequest)?,
         }
@@ -769,9 +765,7 @@ impl AirPlayReceiver {
             media_clock.boxed(),
         );
 
-        let (helper, local) = spawn_fork("screen_rx", move || {
-            TcpHelper::accept_timeout(bind_ip, Self::TCP_REVERSE_CONN_TIMEOUT, recv)
-        })?;
+        let (helper, local) = spawn_fork("screen_rx", move || TcpHelper::accept_timeout(bind_ip, Self::TCP_REVERSE_CONN_TIMEOUT, recv))?;
         match stream_type {
             StreamType::AltScreen => self.streams.alt_screen.replace(helper),
             _ => self.streams.screen.replace(helper),
@@ -780,7 +774,7 @@ impl AirPlayReceiver {
         Ok(StreamDescriptionResponse::new_screen(stream_type, local.port()))
     }
 
-    async fn setup_audio(&mut self, stream: StreamDescriptionAudio) -> RtspResult<StreamDescriptionResponse> {
+    async fn setup_audio(&mut self, mut stream: StreamDescriptionAudio) -> RtspResult<StreamDescriptionResponse> {
         // The sink policy, recorder, and RTP receiver use DiPlay's microphone request policy.
         let duplex = stream.is_duplex();
         let audio_stream = match stream.stream_type {
@@ -798,7 +792,11 @@ impl AirPlayReceiver {
         let mut record_codec = None;
         let mut record_sink = None;
 
-        let latency = self.sink.audio_startup_latency(stream.stream_type, audio_type, duplex, Duration::from_millis(stream.audio_latency_ms.clamp(32, 2000)));
+        // Sanity: clamp to 32..2000ms to prevent insane memory allocations
+        stream.audio_latency_ms = stream.audio_latency_ms.clamp(32, 2000);
+        let latency = Duration::from_millis(stream.audio_latency_ms);
+
+        let latency = self.sink.audio_startup_latency(stream.stream_type, audio_type, duplex, latency);
 
         let codec = match RtpReceiver::init_codec(&stream) {
             Ok(v) => v,

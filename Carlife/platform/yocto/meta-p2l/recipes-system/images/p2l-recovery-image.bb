@@ -1,7 +1,7 @@
 inherit c2a-x-ro
 
-SUMMARY = "LY2872 RAM recovery with the upstream Carlinkit USB gadget"
-COMPATIBLE_MACHINE = "^ly2872$"
+SUMMARY = "V851S RAM recovery with the upstream Carlinkit USB gadget"
+COMPATIBLE_MACHINE = "^(ly2872|ly8952)$"
 IMAGE_FSTYPES = "erofs-lz4hc"
 IMAGE_UPX_TARGETS:forcevariable = ""
 

@@ -4,7 +4,6 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda
 inherit c2a-x-ro
 IMAGE_FSTYPES = "erofs-lz4hc"
 IMAGE_UPX_TARGETS:forcevariable = ""
-PACKAGE_INSTALL:remove:ly8952 = "kernel-modules"
 PACKAGE_INSTALL:append = " android-tools-adbd"
 # Keep the upstream D-Bus, BlueZ, hostapd, BusyBox udhcpd and Dropbear stack.
 # There is no application package or business autostart in this image.
@@ -21,4 +20,4 @@ python p2l_make_tmp_mountpoint() {
     os.makedirs(path, mode=0o1777, exist_ok=True)
     os.chmod(path, 0o1777)
 }
-do_image_complete[depends] += "${@'virtual/kernel:do_deploy virtual/bootloader:do_deploy sunxi-flasher:do_deploy' if d.getVar('MACHINE') == 'ly2872' else ''}"
+do_image_complete[depends] += "${@'virtual/kernel:do_deploy virtual/bootloader:do_deploy sunxi-flasher:do_deploy' if d.getVar('MACHINE') in ('ly2872', 'ly8952') else ''}"

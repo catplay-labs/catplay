@@ -18,6 +18,14 @@ NOR_SPL = "ly2872-u-boot-spl.egon.bin"
 UBOOT = "ly2872-u-boot-proper.bin"
 
 
+def boot_filenames(machine="ly2872"):
+    return (
+        f"{machine}-u-boot-fel.egon.bin",
+        f"{machine}-u-boot-spl.egon.bin",
+        f"{machine}-u-boot-proper.bin",
+    )
+
+
 def checked_egon(blob, limit):
     # Same eGON length and stamp convention as meta-sunxi's u-boot append.
     if not 96 <= len(blob) <= limit or len(blob) % 512 or blob[:12] != bytes.fromhex("160000ea") + b"eGON.BT0":
@@ -67,25 +75,30 @@ def build_fit(output, recovery=None):
         image.replace(output / name)
 
 
-def export_fit(deploy, output, recovery):
+def export_fit(deploy, output, recovery, machine="ly2872"):
+    fel_spl, nor_spl, uboot = boot_filenames(machine)
     boot = deploy / "p2l-boot"
     tools = output / "tools"
     tools.mkdir(exist_ok=True)
     for name in ("recov.py", "fel_client.py"):
         shutil.copyfile(deploy / "tools" / name, tools / name)
-    for name, limit in ((NOR_SPL, 0x1E000), (FEL_SPL, 0x18000)):
+    for name, limit in ((nor_spl, 0x1E000), (fel_spl, 0x18000)):
         checked_egon((boot / name).read_bytes(), limit)
         shutil.copyfile(boot / name, output / name)
-    if not 0 < (boot / UBOOT).stat().st_size <= 0xC00000:
-        raise ValueError("U-Boot proper exceeds the LY2872 recovery window")
-    shutil.copyfile(boot / UBOOT, output / UBOOT)
+    if not 0 < (boot / uboot).stat().st_size <= 0xC00000:
+        raise ValueError(f"U-Boot proper exceeds the {machine} recovery window")
+    shutil.copyfile(boot / uboot, output / uboot)
     build_fit(output)
     build_fit(output, recovery)
     # No bytes for the live JFFS2 tail. The Boot0 installer cannot consume this format.
-    prefix = (output / NOR_SPL).read_bytes().ljust(FIT_OFFSET, b"\xff")
+    prefix = (output / nor_spl).read_bytes().ljust(FIT_OFFSET, b"\xff")
     (output / "spl-fit.bin").write_bytes(prefix + (output / "fitImage").read_bytes())
-    names = [NOR_SPL, FEL_SPL, UBOOT, "fitImage", "recovery.itb", "spl-fit.bin", "tools/recov.py", "tools/fel_client.py"]
+    names = [nor_spl, fel_spl, uboot, "fitImage", "recovery.itb", "spl-fit.bin", "tools/recov.py", "tools/fel_client.py"]
     return {
+        "machine": machine,
+        "spl_nor": nor_spl,
+        "spl_fel": fel_spl,
+        "u_boot_proper": uboot,
         "u_boot_revision": (boot / "uboot-revision").read_text().strip(),
         "fit_offset": FIT_OFFSET,
         "persist_start": PERSIST,

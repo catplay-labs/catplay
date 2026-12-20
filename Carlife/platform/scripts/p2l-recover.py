@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 
-from p2l_fit import FEL_SPL, KERNEL, PROPER, RAM_FIT, UBOOT, checked_egon
+from p2l_fit import FEL_SPL, KERNEL, PROPER, RAM_FIT, UBOOT, boot_filenames, checked_egon
 
 UBOOT_LIMIT = 0xC00000
 
@@ -20,17 +20,19 @@ def prepare(directory):
     manifest = json.loads((directory / "p2l-base-manifest.json").read_text())
     if manifest["boot_chain"] != "spl":
         raise ValueError("RAM recovery needs an LY2872 SPL export")
-    for name in (FEL_SPL, UBOOT, "recovery.itb", "tools/recov.py", "tools/fel_client.py"):
+    machine = manifest.get("machine", "ly2872")
+    fel_spl, _, uboot = boot_filenames(machine)
+    for name in (fel_spl, uboot, "recovery.itb", "tools/recov.py", "tools/fel_client.py"):
         digest = hashlib.sha256((directory / name).read_bytes()).hexdigest()
         if digest != manifest["boot"]["sha256"][name]:
             raise ValueError(f"Recovery artifact hash mismatch for {name}")
-    checked_egon((directory / FEL_SPL).read_bytes(), 0x18000)
-    if not 0 < (directory / UBOOT).stat().st_size <= UBOOT_LIMIT:
-        raise ValueError("U-Boot proper outside LY2872 RAM window")
+    checked_egon((directory / fel_spl).read_bytes(), 0x18000)
+    if not 0 < (directory / uboot).stat().st_size <= UBOOT_LIMIT:
+        raise ValueError(f"U-Boot proper outside {machine} RAM window")
     if not 0 < (directory / "recovery.itb").stat().st_size <= KERNEL - RAM_FIT:
-        raise ValueError("Recovery FIT outside LY2872 RAM window")
+        raise ValueError("Recovery FIT outside RAM window")
     return argparse.Namespace(platform="v851", kernel=directory / "recovery.itb",
-                              u_boot=directory / UBOOT, fel_spl=directory / FEL_SPL,
+                              u_boot=directory / uboot, fel_spl=directory / fel_spl,
                               staging=False, staging_proper=False, monitor_seconds=90)
 
 
