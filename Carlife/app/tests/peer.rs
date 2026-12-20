@@ -82,3 +82,31 @@ impl Peer {
         .unwrap_or_else(|e| panic!("expected {service:#x}: {e}"))
     }
 }
+
+#[tokio::test]
+async fn carplay_requires_display_negotiation_but_not_video_start() {
+    let link = CarManager::new(Config::default());
+    let mut peer = Peer::new(&link).await;
+    assert!(!link.carplay_ready());
+    peer.send(id::HU_PROTOCOL_VERSION, &[8, 2, 16, 0]).await;
+    peer.expect(id::MODULE_STATUS).await;
+    assert!(link.ready());
+    assert!(!link.carplay_ready());
+
+    peer.send(id::HU_VIDEO_ENCODER_INIT, &[8, 128, 10, 16, 208, 5, 24, 30])
+        .await;
+    peer.expect(id::VIDEO_ENCODER_INIT_DONE).await;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !link.carplay_ready() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!link.0.video_enabled.load(Ordering::Acquire));
+
+    let session = link.session().unwrap();
+    drop(peer);
+    session.closed().await;
+    assert!(!link.carplay_ready());
+}

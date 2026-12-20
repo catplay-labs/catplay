@@ -469,56 +469,53 @@ async fn full_host_channel_schedules_mic_control_retry() {
     h.peer.expect(id::MIC_RECORD_END).await;
 }
 
-#[tokio::test]
-async fn reconnect_keeps_live_siri_stream_but_drops_the_previous_reply() {
-    let mut hu = Hu::configured(ch5_config()).await;
-    hu.listen(5).await;
-    hu.reply().await;
-    hu.link.push_speech(5, &[99; 320]);
-    let handle = hu.link.session().unwrap();
-    drop(hu.peer);
-    handle.closed().await;
-    hu.link.reset_session();
-    hu.peer = Peer::connect(&hu.link).await;
-    hu.mode(Listen);
-    hu.drive();
-    hu.peer.expect(id::MIC_RECOG_START).await;
-    hu.reply().await;
+async fn bound_hu(config: Config) -> (Hu, crate::proxy_rpc::rx_bridge::Receiver) {
+    use catplay_carplay::carplay_rx::AirPlayReceiverSink;
+    let link = CarManager::new(config);
+    let peer = Peer::connect(&link).await;
+    let mut phone = crate::test_support::phone(&link, &peer.monitor);
+    phone.on_initial_setup().await.unwrap();
+    phone.on_record().await.unwrap();
+    assert_eq!(link.arbiter().voice().phone, Some(1));
+    (Hu { link, peer }, phone)
 }
 
 #[tokio::test]
-async fn reconnect_resumes_active_listen_without_another_phone_mode_event() {
-    let mut hu = Hu::configured(ch5_config()).await;
-    hu.listen(5).await;
-    let handle = hu.link.session().unwrap();
-    drop(hu.peer);
-    handle.closed().await;
-    hu.link.reset_session();
-    hu.peer = Peer::connect(&hu.link).await;
-    hu.drive();
-    assert!(hu.link.recording());
-    hu.peer.expect(id::MIC_RECOG_START).await;
-    hu.reply().await;
+async fn reconnect_retires_siri_during_listen_and_reply() {
+    for replying in [false, true] {
+        let (mut hu, _phone) = bound_hu(ch5_config()).await;
+        hu.listen(5).await;
+        if replying {
+            hu.reply().await;
+            hu.link.push_speech(5, &[99; 320]);
+        }
+        let handle = hu.link.session().unwrap();
+        drop(hu.peer);
+        handle.closed().await;
+        hu.peer = Peer::connect(&hu.link).await;
+        hu.mode(Listen);
+        hu.drive();
+        assert!(!hu.link.recording());
+        assert!(!hu.link.speech_microphone(5, Some(&mut [0; 160])));
+        assert!(hu.link.arbiter().voice().stream.is_none());
+    }
 }
 
 #[tokio::test]
-async fn reconnect_discards_prestart_pcm_only_once() {
-    let mut hu = Hu::configured(Config::default()).await;
+async fn reconnect_rejects_prestart_and_late_pcm_from_old_player() {
+    let (mut hu, _phone) = bound_hu(Config::default()).await;
     let (mut player, mut pcm) = hu.player(1, Role::Media, 16000);
     pcm.write(&[11; 64]);
     player.on_event(AudioPlayerEvent::AddedDataToRing);
     let handle = hu.link.session().unwrap();
     drop(hu.peer);
     handle.closed().await;
-    hu.link.reset_session();
     pcm.write(&[22; 64]);
     player.on_event(AudioPlayerEvent::AddedDataToRing);
     hu.peer = Peer::connect(&hu.link).await;
     pcm.write(&[33; 640]);
     player.on_event(AudioPlayerEvent::Start);
-    assert_eq!(hu.link.audio(Role::Media).dropped.load(Ordering::Relaxed), 128);
-    let packet = hu.peer.expect(id::MEDIA_DATA).await;
-    assert_eq!(&packet.body[12..], 33i16.to_le_bytes().repeat(2042));
+    assert_eq!(hu.link.audio(Role::Media).dropped.load(Ordering::Relaxed), 768);
 }
 
 #[path = "duplex_ch5.rs"]

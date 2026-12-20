@@ -62,7 +62,7 @@ async fn ingress_reset_ack_clears_live_homekit_and_stays_quiescent_without_syste
     homekit.add_paired(peer, [8; 32]).unwrap();
     let cache = dir.0.join("catplay_last_connect.txt");
     fs::write(&cache, "01:02:03:04:05:06\n").unwrap();
-    let mut receiver = CarPlayWirelessGadget::new(
+    let mut receiver = Some(CarPlayWirelessGadget::new(
         homekit.clone(),
         None,
         AirPlayServerShared::new(),
@@ -75,7 +75,7 @@ async fn ingress_reset_ack_clears_live_homekit_and_stays_quiescent_without_syste
         Some(6),
         Some(cache.to_str().unwrap()),
         || Sink,
-    );
+    ));
     let (callback, mut requests) = pairing_reset_channel();
     let request = callback();
     tokio::pin!(request);
@@ -83,23 +83,21 @@ async fn ingress_reset_ack_clears_live_homekit_and_stays_quiescent_without_syste
         reply = requests.recv() => reply.unwrap(),
         _ = &mut request => panic!("Web callback acknowledged reset before ingress processed it"),
     };
-    let result = erase_ingress_pairings(receiver.child_mut(), &homekit, async { Ok(2) }).await;
+    let result = erase_ingress_pairings(&mut receiver, &homekit, async { Ok(2) }).await;
     reply.send(result).unwrap();
     assert_eq!(request.await.unwrap(), 2);
     assert_eq!(homekit.find_paired_by_id(&peer), None);
     assert!(homekit.paired_ids().is_empty());
     Config::restore_defaults(&path, true, false).unwrap();
-    for _ in 0..4 {
-        receiver.reconcile().await.unwrap();
-        assert!(!cache.exists());
-        assert!(!dir.0.join("homekit_rx_db.bin").exists());
-    }
+    assert!(receiver.is_none());
+    assert!(!cache.exists());
+    assert!(!dir.0.join("homekit_rx_db.bin").exists());
 }
 
 #[tokio::test]
 async fn ingress_reset_propagates_bluetooth_erase_failure_without_resuming_ingress() {
     let homekit = HomekitStorageFile::memory();
-    let mut receiver = CarPlayWirelessGadget::new(
+    let mut receiver = Some(CarPlayWirelessGadget::new(
         homekit.clone(),
         None,
         AirPlayServerShared::new(),
@@ -112,16 +110,10 @@ async fn ingress_reset_propagates_bluetooth_erase_failure_without_resuming_ingre
         Some(6),
         None,
         || Sink,
-    );
-    let error = erase_ingress_pairings(receiver.child_mut(), &homekit, async {
-        Err("BlueZ RemoveDevice test failure".into())
-    })
-    .await
-    .unwrap_err();
+    ));
+    let error = erase_ingress_pairings(&mut receiver, &homekit, async { Err("BlueZ RemoveDevice test failure".into()) })
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("BlueZ RemoveDevice"));
-    receiver.reconcile().await.unwrap();
-    assert_eq!(
-        receiver.state(),
-        &Ok(catplay_carplay_rx_gadget::CarPlayWirelessGadgetState::Passive)
-    );
+    assert!(receiver.is_none());
 }

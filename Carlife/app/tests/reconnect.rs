@@ -4,6 +4,7 @@ use crate::{
     diagnostics::Diagnostics,
     test_support::{TCP_TEST, renderer},
 };
+use catplay_carplay::carplay_rx::AirPlayReceiverSink;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -59,6 +60,7 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
     });
     let web = tokio::spawn(async move { crate::web::serve_unix(&web_path, web_state, web_stop).await });
     let service_link = link.clone();
+    let phone_monitor = monitor.clone();
     let service = tokio::spawn(async move {
         service_link
             .run(AirPlayServerShared::new(), monitor, rx, stop)
@@ -89,8 +91,6 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
             .to_string()
             .contains("not connected")
     );
-    link.record_phone(1);
-    link.phone_screen_started(1, 2);
     for round in 0..3 {
         let mut hu = channels().await;
         send(&mut hu[0], id::HU_PROTOCOL_VERSION, &[8, 2, 16, 0]).await;
@@ -109,9 +109,15 @@ async fn bad_frame_eof_and_recording_disconnect_leave_one_service_ready_for_anot
                 .count(),
             1
         );
-        link.phone_video(1, 2, Bytes::from_static(&[0, 0, 0, 1, 0x41, 1]), 0, false);
+        assert!(link.0.video_source.lock().unwrap().receiver.is_none());
+        let mut phone = crate::test_support::phone(&link, &phone_monitor);
+        phone.on_initial_setup().await.unwrap();
+        phone.on_record().await.unwrap();
+        let owner = link.0.video_source.lock().unwrap().owner.unwrap();
+        link.phone_screen_started(owner, 2);
+        link.phone_video(owner, 2, Bytes::from_static(&[0, 0, 0, 1, 0x41, 1]), 0, false);
         assert!(!link.phone_projection_active());
-        link.phone_video(1, 2, Bytes::from_static(&[0, 0, 0, 1, 0x65, 1]), 1, true);
+        link.phone_video(owner, 2, Bytes::from_static(&[0, 0, 0, 1, 0x65, 1]), 1, true);
         assert!(link.phone_projection_active());
         let (reply, result) = oneshot::channel();
         actions

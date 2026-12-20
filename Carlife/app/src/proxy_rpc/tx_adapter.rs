@@ -10,6 +10,10 @@ use catplay_carplay::{
     screen::rx::ScreenReceiverSinkBox,
 };
 use catplay_iap2_client::CsmSessionBox;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) enum TxAdapterOp {
@@ -39,25 +43,59 @@ pub(crate) struct Request {
     pub(super) op: TxAdapterOp,
     pub(super) done: Option<oneshot::Sender<()>>,
 }
-pub(crate) type Control = mpsc::UnboundedSender<Request>;
+
+type Phones = HashMap<u64, AirPlayReceiverHandleRef>;
+
+// The RTSP callback is constructed at TCP accept, before SETUP supplies a
+// close handle. Never look up a newer HU when that handshake completes.
+#[derive(Clone)]
+pub(crate) struct Control {
+    pub(super) tx: mpsc::UnboundedSender<Request>,
+    pub(super) phones: Arc<Mutex<Option<Phones>>>,
+}
+
+impl Control {
+    pub(crate) fn is_active(&self) -> bool {
+        self.phones
+            .lock()
+            .expect("phone sessions mutex poisoned")
+            .is_some()
+    }
+}
 
 pub(super) struct TxAdapter {
     phone: u64,
-    control: Control,
-    released: bool,
+    pub(super) control: Option<Control>,
     pub(super) microphone_format: Option<(u64, Role, AudioFormat)>,
 }
 impl TxAdapter {
-    pub(super) fn new(phone: u64, control: Control) -> Self {
+    pub(super) fn new(phone: u64, control: Option<Control>) -> Self {
         Self {
             phone,
             control,
-            released: false,
             microphone_format: None,
         }
     }
+    pub(super) fn init(&self, session: &AirPlayReceiverHandleRef) -> RtspResult<()> {
+        if let Some(control) = &self.control
+            && let Some(phones) = control
+                .phones
+                .lock()
+                .expect("phone sessions mutex poisoned")
+                .as_mut()
+        {
+            phones.insert(self.phone, session.clone());
+            return Ok(());
+        }
+        let error = RtspError::UnexpectedState("CarLife session unavailable".into());
+        session.close(error.clone());
+        Err(error)
+    }
     fn submit(&self, op: TxAdapterOp, done: Option<oneshot::Sender<()>>) -> RtspResult<()> {
         self.control
+            .as_ref()
+            .ok_or(RtspError::Closed)?
+            .tx
             .send(Request {
                 phone: self.phone,
                 op,
@@ -76,15 +114,17 @@ impl TxAdapter {
         wait.await.map_err(|_| RtspError::Closed)
     }
     pub(super) async fn shutdown(&mut self) {
-        if let Err(error) = self.change(TxAdapterOp::Release).await {
-            log::error!("release phone {}: {error:?}", self.phone);
+        if self.control.is_some() {
+            if let Err(error) = self.change(TxAdapterOp::Release).await {
+                log::debug!("release phone {} after HU disconnect: {error:?}", self.phone);
+            }
+            self.control = None;
         }
-        self.released = true;
     }
 }
 impl Drop for TxAdapter {
     fn drop(&mut self) {
-        if !self.released
+        if self.control.is_some()
             && let Err(error) = self.submit(TxAdapterOp::Release, None)
         {
             log::error!("drop phone {}: {error:?}", self.phone);

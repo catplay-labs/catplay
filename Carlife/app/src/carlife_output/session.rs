@@ -127,16 +127,17 @@ impl Delegate for Host {
     fn session(&self, up: bool) {
         self.link
             .timeline("MD->app", "session.ready", || json!({"up":up}));
-        self.link.0.ready.store(up, Ordering::Release);
-        self.link.arbiter().wake();
         if up {
-            self.link.restore_metadata();
+            self.link.start_metadata();
+            self.link.start_control(self.monitor.clone());
+            self.link.0.ready.store(true, Ordering::Release);
         } else {
             self.monitor
                 .diagnostics()
                 .set_status("call", serde_json::Value::Null);
             self.link.reset_session();
         }
+        self.link.arbiter().wake();
         self.monitor
             .emit(json!({"event":"carlife_session","up":up}));
     }
