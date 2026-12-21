@@ -427,7 +427,7 @@ async fn full_fifo_preserves_short_reply_and_reopened_player_clock() {
 
 #[tokio::test]
 async fn finish_before_first_write_does_not_drop_the_next_spoken_segment() {
-    let mut h = Hu::configured(Config::default()).await;
+    let mut h = ch4().await;
     h.listen(5).await;
     h.mode(Speaking);
     h.link.push_speech(5, &[31; 320]);
@@ -449,7 +449,7 @@ async fn finish_before_first_write_does_not_drop_the_next_spoken_segment() {
 
 #[tokio::test]
 async fn shutdown_after_empty_finish_waits_for_mic_release() {
-    let mut h = Hu::configured(Config::default()).await;
+    let mut h = ch4().await;
     h.listen(5).await;
     h.mode(Speaking);
     h.link.stop_speech(5, true);

@@ -160,6 +160,8 @@ impl Delegate for Host {
         ChannelEntry::default()
     }
     fn channel_id(&self, channel: Option<&str>) {
+        self.link
+            .set_channel_assistant_mode(openlife_profiles::resolve(channel).audio.assistant);
         self.monitor
             .emit(json!({"event":"carlife_channel","channel":channel}));
     }

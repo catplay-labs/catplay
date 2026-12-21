@@ -566,8 +566,8 @@ async fn half_duplex_reopen_drains_previous_padded_tail_before_new_reply() {
     let tail = h.peer.expect(id::VR_DATA).await;
     assert_eq!(&tail.body[..160], 41i16.to_le_bytes().repeat(80));
     assert!(tail.body[160..].iter().all(|v| *v == 0));
-    h.peer.expect(id::VR_STOP).await;
     h.drive();
+    h.peer.expect(id::VR_STOP).await;
     h.peer.expect(id::VR_INIT).await;
     let second = h.peer.expect(id::VR_DATA).await;
     assert_eq!(second.timestamp_ms, Some(0));
@@ -576,7 +576,7 @@ async fn half_duplex_reopen_drains_previous_padded_tail_before_new_reply() {
 }
 
 #[tokio::test]
-async fn auto_siri_uses_ch4_after_real_capture_on_generic_and_honda() {
+async fn auto_siri_uses_ch4_on_generic_and_ch5_on_honda() {
     for honda in [false, true] {
         let mut h = if honda {
             Hu::configured(Config::default()).await
@@ -611,11 +611,21 @@ async fn auto_siri_uses_ch4_after_real_capture_on_generic_and_honda() {
         );
         h.link.push_speech(5, &[72; 320]);
         h.drive();
-        assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(2, 1));
-        h.peer.expect(id::NAVI_TTS_INIT).await;
-        assert_eq!(h.peer.expect(id::NAVI_TTS_DATA).await.body, 72i16.to_le_bytes().repeat(320));
-        h.link.stop_speech(5, true);
-        h.drive();
-        siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
+        if honda {
+            assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 1));
+            assert_eq!(h.peer.next().await.service_type, id::VR_INIT);
+            assert_eq!(h.peer.expect(id::VR_DATA).await.body, 72i16.to_le_bytes().repeat(320));
+            h.link.stop_speech(5, true);
+            h.drive();
+            h.drive();
+            h.expect_vr_release().await;
+        } else {
+            assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(2, 1));
+            h.peer.expect(id::NAVI_TTS_INIT).await;
+            assert_eq!(h.peer.expect(id::NAVI_TTS_DATA).await.body, 72i16.to_le_bytes().repeat(320));
+            h.link.stop_speech(5, true);
+            h.drive();
+            siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
+        }
     }
 }

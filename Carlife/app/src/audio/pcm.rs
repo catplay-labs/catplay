@@ -1,9 +1,9 @@
 //! Translate the PCM crate's framed output into the corresponding OpenLife feed.
 use super::Role;
 use crate::diagnostics::AudioPath;
-use crate::{AppResult, config::SiriReplyChannel, proxy_rpc::car_manager::CarManager};
+use crate::{AppResult, proxy_rpc::car_manager::CarManager};
 use lycarplay_carlife_audio::{Packet, PcmError, PcmFormat, PcmReport, PcmWriter, Role as PcmRole};
-use openlife_md::{AssistantCommand, HostCommand, Media as Music, Navi};
+use openlife_md::{AssistantCommand, AssistantMode, HostCommand, Media as Music, Navi};
 use serde_json::json;
 use std::{
     collections::VecDeque,
@@ -60,9 +60,9 @@ impl CarManager {
         )
     }
     pub(super) fn assistant_writer(&self, input: PcmFormat) -> Result<AssistantWriter, PcmError> {
-        let role = match self.config().siri_reply_channel {
-            SiriReplyChannel::Auto | SiriReplyChannel::Ch4 => PcmRole::Voice,
-            SiriReplyChannel::Ch5 | SiriReplyChannel::Ch5Duplex => PcmRole::Vr,
+        let role = match self.assistant_mode() {
+            AssistantMode::TtsHalfDuplex => PcmRole::Voice,
+            AssistantMode::VrHalfDuplex | AssistantMode::VrFullDuplex => PcmRole::Vr,
         };
         let pending = Arc::new(Mutex::new(VecDeque::new()));
         let output = pending.clone();
