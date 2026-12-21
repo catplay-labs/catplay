@@ -508,7 +508,10 @@ impl CarManager {
                             link.release_phone(phone);
                         }
                     }
-                    TxAdapterOp::Speech(mode) => link.speech_mode(phone, mode),
+                    TxAdapterOp::Modes { speech, phone_call } => {
+                        link.speech_mode(phone, speech);
+                        link.phone_call_mode(phone, phone_call);
+                    }
                     TxAdapterOp::Screen(reply) => respond(phone, reply, Box::new(Screen::new(link.clone(), monitor.clone(), phone))),
                     TxAdapterOp::Audio {
                         id,

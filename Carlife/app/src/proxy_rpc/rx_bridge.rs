@@ -5,7 +5,7 @@ use catplay_carplay::{
     audio::{AudioPlayerBox, AudioRecorderBox, AudioStreamBasicDescription},
     carplay_rx::{AirPlayReceiverHandleRef, AirPlayReceiverSink},
     common::{AirPlayBonjourEntry, AirPlayFeature},
-    modes::{AirPlayModeState, AppState, AppStateEnum, ChangeModes, ResourceConstraint, SpeechMode},
+    modes::{AirPlayModeState, AppState, AppStateEnum, ChangeModes, EntityEnum, ResourceConstraint, SpeechMode},
     msg::{
         AudioFormat, AudioFormatStruct, AudioLatency, AudioType, ControllerFeature, Display, DisplayFeature, ExtendedFeature,
         InfoMessageResponse, PrimaryInputDevice, StreamType,
@@ -272,8 +272,15 @@ impl AirPlayReceiverSink for Receiver {
     }
 
     async fn on_modes(&mut self, modes: &AirPlayModeState) {
-        if let Err(error) = self.tx.change(TxAdapterOp::Speech(modes.speech)).await {
-            self.monitor.error("forward phone speech mode", &error);
+        if let Err(error) = self
+            .tx
+            .change(TxAdapterOp::Modes {
+                speech: modes.speech,
+                phone_call: modes.phone_call != EntityEnum::None,
+            })
+            .await
+        {
+            self.monitor.error("forward phone modes", &error);
         }
         self.monitor
             .emit(json!({"event":"modes", "value":format!("{modes:?}")}));
