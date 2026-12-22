@@ -132,7 +132,7 @@ impl Duplex {
 
 impl Voice {
     pub(super) fn duplex_target(&self, link: &CarManager) -> bool {
-        link.config().siri_reply_channel == SiriReplyChannel::Ch5Duplex && (self.listening() || self.duplex.playing())
+        link.assistant_mode() == AssistantMode::VrFullDuplex && (self.listening() || self.duplex.playing())
     }
 
     pub(super) fn drive_duplex(&mut self, link: &CarManager) -> AppResult<()> {

@@ -45,8 +45,25 @@ pub(crate) struct Inner {
     pub(super) pairing: Pairing,
     pub(crate) diagnostic_navigation_until_ms: AtomicU64,
     pub(crate) tbt_subscribed: AtomicBool,
+    assistant_mode: std::sync::atomic::AtomicU8,
     pub(super) metadata: Mutex<Metadata>,
 }
+fn default_assistant_mode(channel: crate::config::SiriReplyChannel) -> openlife_md::AssistantMode {
+    match channel {
+        crate::config::SiriReplyChannel::Auto | crate::config::SiriReplyChannel::Ch4 => openlife_md::AssistantMode::TtsHalfDuplex,
+        crate::config::SiriReplyChannel::Ch5 => openlife_md::AssistantMode::VrHalfDuplex,
+        crate::config::SiriReplyChannel::Ch5Duplex => openlife_md::AssistantMode::VrFullDuplex,
+    }
+}
+
+fn assistant_mode_code(mode: openlife_md::AssistantMode) -> u8 {
+    match mode {
+        openlife_md::AssistantMode::TtsHalfDuplex => 0,
+        openlife_md::AssistantMode::VrHalfDuplex => 1,
+        openlife_md::AssistantMode::VrFullDuplex => 2,
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CarManager(pub(crate) Arc<Inner>);
 impl CarManager {
@@ -63,6 +80,7 @@ impl CarManager {
     }
     pub fn new(config: Config) -> Self {
         let outlet = Arc::new(Outlet::new());
+        let assistant_mode = default_assistant_mode(config.siri_reply_channel);
         Self(Arc::new(Inner {
             diagnostics: Default::default(),
             trace: openlife_trace::Diagnostics::new(openlife_trace::Role::Md),
@@ -87,6 +105,7 @@ impl CarManager {
             pairing: Pairing::default(),
             diagnostic_navigation_until_ms: AtomicU64::new(0),
             tbt_subscribed: AtomicBool::new(false),
+            assistant_mode: std::sync::atomic::AtomicU8::new(assistant_mode_code(assistant_mode)),
             metadata: Mutex::default(),
         }))
     }
@@ -112,6 +131,20 @@ impl CarManager {
     }
     pub fn config(&self) -> &Config {
         &self.0.config
+    }
+    pub(crate) fn assistant_mode(&self) -> openlife_md::AssistantMode {
+        match self.0.assistant_mode.load(Ordering::Acquire) {
+            1 => openlife_md::AssistantMode::VrHalfDuplex,
+            2 => openlife_md::AssistantMode::VrFullDuplex,
+            _ => openlife_md::AssistantMode::TtsHalfDuplex,
+        }
+    }
+    pub(crate) fn set_channel_assistant_mode(&self, mode: openlife_md::AssistantMode) {
+        if self.config().siri_reply_channel == crate::config::SiriReplyChannel::Auto {
+            self.0
+                .assistant_mode
+                .store(assistant_mode_code(mode), Ordering::Release);
+        }
     }
     pub(crate) fn send_command(&self, command: HostCommand) -> AppResult<()> {
         let trace = match &command {
@@ -362,6 +395,10 @@ impl CarManager {
         inner
             .diagnostic_navigation_until_ms
             .store(0, Ordering::Release);
+        inner.assistant_mode.store(
+            assistant_mode_code(default_assistant_mode(self.config().siri_reply_channel)),
+            Ordering::Release,
+        );
 
         if let Some((control, _worker)) = inner.control.lock().expect("control mutex poisoned").take() {
             // Serialize retirement with SETUP/RECORD and stream creation, including
@@ -471,7 +508,10 @@ impl CarManager {
                             link.release_phone(phone);
                         }
                     }
-                    TxAdapterOp::Speech(mode) => link.speech_mode(phone, mode),
+                    TxAdapterOp::Modes { speech, phone_call } => {
+                        link.speech_mode(phone, speech);
+                        link.phone_call_mode(phone, phone_call);
+                    }
                     TxAdapterOp::Screen(reply) => respond(phone, reply, Box::new(Screen::new(link.clone(), monitor.clone(), phone))),
                     TxAdapterOp::Audio {
                         id,

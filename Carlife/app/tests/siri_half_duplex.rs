@@ -566,8 +566,8 @@ async fn half_duplex_reopen_drains_previous_padded_tail_before_new_reply() {
     let tail = h.peer.expect(id::VR_DATA).await;
     assert_eq!(&tail.body[..160], 41i16.to_le_bytes().repeat(80));
     assert!(tail.body[160..].iter().all(|v| *v == 0));
-    h.peer.expect(id::VR_STOP).await;
     h.drive();
+    h.peer.expect(id::VR_STOP).await;
     h.peer.expect(id::VR_INIT).await;
     let second = h.peer.expect(id::VR_DATA).await;
     assert_eq!(second.timestamp_ms, Some(0));
@@ -576,7 +576,7 @@ async fn half_duplex_reopen_drains_previous_padded_tail_before_new_reply() {
 }
 
 #[tokio::test]
-async fn auto_siri_uses_ch4_after_real_capture_on_generic_and_honda() {
+async fn auto_siri_uses_ch4_on_generic_and_ch5_on_honda() {
     for honda in [false, true] {
         let mut h = if honda {
             Hu::configured(Config::default()).await
@@ -611,11 +611,141 @@ async fn auto_siri_uses_ch4_after_real_capture_on_generic_and_honda() {
         );
         h.link.push_speech(5, &[72; 320]);
         h.drive();
-        assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(2, 1));
-        h.peer.expect(id::NAVI_TTS_INIT).await;
-        assert_eq!(h.peer.expect(id::NAVI_TTS_DATA).await.body, 72i16.to_le_bytes().repeat(320));
-        h.link.stop_speech(5, true);
-        h.drive();
-        siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
+        if honda {
+            assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 1));
+            assert_eq!(h.peer.next().await.service_type, id::VR_INIT);
+            assert_eq!(h.peer.expect(id::VR_DATA).await.body, 72i16.to_le_bytes().repeat(320));
+            h.link.stop_speech(5, true);
+            h.drive();
+            h.drive();
+            h.expect_vr_release().await;
+        } else {
+            assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(2, 1));
+            h.peer.expect(id::NAVI_TTS_INIT).await;
+            assert_eq!(h.peer.expect(id::NAVI_TTS_DATA).await.body, 72i16.to_le_bytes().repeat(320));
+            h.link.stop_speech(5, true);
+            h.drive();
+            siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn phone_hangup_restores_idle_vr_and_phone_switch_resets_without_hangup() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.link.phone_call_mode(1, true);
+    h.drive();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::MODULE_STATUS))
+            .await
+            .is_err()
+    );
+
+    h.link.phone_call_mode(1, false);
+    h.drive();
+    for _ in 0..3 {
+        assert_eq!(
+            h.peer.expect(id::MODULE_STATUS).await.body,
+            openlife_md::proto::module_status(4, 0)
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(1900)).await;
+    assert_eq!(
+        h.peer.expect(id::MODULE_STATUS).await.body,
+        openlife_md::proto::module_status(4, 0)
+    );
+
+    h.link.phone_call_mode(1, true);
+    h.drive();
+    h.link.record_phone(2);
+    h.drive();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::MODULE_STATUS))
+            .await
+            .is_err()
+    );
+
+    h.link.phone_call_mode(2, false);
+    h.drive();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::MODULE_STATUS))
+            .await
+            .is_err()
+    );
+
+    h.link.phone_call_mode(2, true);
+    h.drive();
+    h.link.phone_call_mode(2, false);
+    h.drive();
+    for _ in 0..3 {
+        assert_eq!(
+            h.peer.expect(id::MODULE_STATUS).await.body,
+            openlife_md::proto::module_status(4, 0)
+        );
+    }
+}
+
+#[tokio::test]
+async fn carlife_call_drains_before_hangup_vr_recovery() {
+    let mut h = Hu::configured(Config {
+        telephony_mode: crate::config::TelephonyMode::DownlinkOnly,
+        ..Config::default()
+    })
+    .await;
+    h.link.phone_call_mode(1, true);
+    let (mut call, mut pcm) = h.player(3, Role::Telephony, 16000);
+    pcm.write(&[19; 320]);
+    call.on_event(AudioPlayerEvent::Start);
+    h.drive();
+    h.peer.expect(id::NAVI_TTS_INIT).await;
+    h.drive();
+    h.peer.expect(id::NAVI_TTS_DATA).await;
+
+    h.link.phone_call_mode(1, false);
+    h.drive();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::MODULE_STATUS))
+            .await
+            .is_err()
+    );
+
+    pcm.write(&[23; 320]);
+    call.on_event(AudioPlayerEvent::Stop);
+    h.drive();
+    h.peer.expect(id::NAVI_TTS_DATA).await;
+    h.peer.expect(id::NAVI_TTS_END).await;
+    assert_eq!(
+        h.peer.expect(id::MODULE_STATUS).await.body,
+        openlife_md::proto::module_status(2, 0)
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            h.peer.expect(id::MODULE_STATUS).await.body,
+            openlife_md::proto::module_status(4, 0)
+        );
+    }
+    h.call_done().await;
+}
+
+#[tokio::test]
+async fn hu_reconnect_preserves_active_phone_call_for_hangup_vr_recovery() {
+    let mut h = Hu::configured(Config::default()).await;
+    h.link.phone_call_mode(1, true);
+    h.drive();
+
+    let handle = h.link.session().unwrap();
+    h.link.reset_speech();
+    drop(h.peer);
+    handle.closed().await;
+    h.peer = Peer::connect(&h.link).await;
+    h.drive();
+
+    h.link.phone_call_mode(1, false);
+    h.drive();
+    for _ in 0..3 {
+        assert_eq!(
+            h.peer.expect(id::MODULE_STATUS).await.body,
+            openlife_md::proto::module_status(4, 0)
+        );
     }
 }

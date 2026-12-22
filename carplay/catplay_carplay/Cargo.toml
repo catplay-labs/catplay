@@ -61,7 +61,7 @@ mockall = "0.13.1"
 upstream-hap-defaults = ["catplay_hap/default"]
 upstream-audio-defaults = ["catplay_audio/default"]
 audio-aac = ["catplay_audio/aac_enc", "catplay_audio/aac_dec"]
-audio-opus = ["catplay_audio/opus_enc", "catplay_audio/opus_dec"]
+audio-opus = ["catplay_audio/prefer_rust_opus_enc", "catplay_audio/prefer_rust_opus_dec"]
 
 tx = []
 bonjour = []

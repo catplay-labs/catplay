@@ -19,7 +19,10 @@ use tokio::sync::{mpsc, oneshot};
 pub(super) enum TxAdapterOp {
     Setup,
     Record,
-    Speech(SpeechState),
+    Modes {
+        speech: SpeechState,
+        phone_call: bool,
+    },
     Release,
     Screen(oneshot::Sender<ScreenReceiverSinkBox>),
     Audio {
