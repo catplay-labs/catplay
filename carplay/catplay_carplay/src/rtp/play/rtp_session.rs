@@ -197,6 +197,11 @@ mod tests {
             }
             Ok((data.len(), data.len()))
         }
+
+        fn conceal_lost_packet(&mut self, output: &mut [i16]) -> Result<usize, Infallible> {
+            output[..4].fill(-1);
+            Ok(4)
+        }
     }
 
     #[derive(Default)]
@@ -217,6 +222,34 @@ mod tests {
 
         fn on_event(&mut self, event: AudioPlayerEvent) {
             self.0.lock().unwrap().events.push(event);
+        }
+    }
+
+    #[test]
+    fn concealment_stops_at_the_next_rtp_timestamp() {
+        for gap in [0, 2, 4, 6] {
+            let playback = Arc::new(Mutex::new(Playback::default()));
+            let mut session =
+                RtpSession::new_with_cipher(RtpCipher::None, Duration::ZERO, Decoder, Box::new(Player(playback.clone()))).unwrap();
+            let mut header = RtpHeader::from_buf(&[0x80, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+            for payload in [[1, 2, 3, 4], [5, 6, 7, 8]] {
+                let mut packet = header.to_buf().to_vec();
+                packet.extend_from_slice(&payload);
+                session.on_recv(&mut packet).unwrap();
+                header.sequence_number += 1;
+                header.timestamp += 4 + gap;
+            }
+            drop(session);
+
+            let mut expected = vec![1, 2, 3, 4];
+            expected.extend(std::iter::repeat_n(-1, gap as usize));
+            expected.extend([5, 6, 7, 8]);
+            let mut playback = playback.lock().unwrap();
+            let ring = playback.ring.as_mut().unwrap();
+            assert_eq!(ring.stat().readable, expected.len(), "gap = {gap}");
+            let mut actual = vec![0; expected.len()];
+            ring.read(&mut actual).unwrap();
+            assert_eq!(actual, expected);
         }
     }
 

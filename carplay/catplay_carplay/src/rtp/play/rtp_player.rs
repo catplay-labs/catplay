@@ -220,15 +220,12 @@ impl<T: AudioDecoder> RtpPlayer<T> {
                 Err(err) => {
                     debug!("Conceal returned error: {err:?}");
                 }
-                Ok(decoded_samples) if decoded_samples > 0 => {
-                    debug!(
-                        "Concealed {decoded_samples} samples x frame_size_in_samples {}",
-                        frame_size_in_samples
-                    );
-                    self.ring.write_commit(decoded_samples);
-
+                Ok(decoded_samples) if decoded_samples >= frame_size_in_samples.get() => {
+                    // A decoder may conceal a whole packet even when only part of it is missing.
                     let decoded_frames = decoded_samples / frame_size_in_samples;
                     let used = decoded_frames.min(gap_frames);
+                    debug!("Concealed {used} frames out of {decoded_frames} returned by the decoder");
+                    self.ring.write_commit(used * frame_size_in_samples.get());
                     gap_frames -= used;
                     continue;
                 }
