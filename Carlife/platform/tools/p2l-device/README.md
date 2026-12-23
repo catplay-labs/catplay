@@ -29,9 +29,10 @@ unset. `P2L_TEST_FACTORY_MAC` replaces the ioctl with a fixture-only
    nor Wi-Fi. `early-init` also writes `/run/p2l/serial` and `/run/p2l/hostname`
    without trailing newlines. The parent boot scripts apply the Linux hostname.
 4. After bringing up the factory Wi-Fi device, run `p2l-device network-init`.
-   `/etc/p2l/board.conf` must contain exactly one unquoted assignment, for example
-   `P2L_WIFI_IFACE=wlan0`. Allowed interface characters are ASCII letters, digits,
-   `_`, `-`, and `.`, with length 1 through `IFNAMSIZ - 1`.
+   `/etc/p2l/board.conf` must contain exactly one unquoted `P2L_WIFI_IFACE`
+   assignment, for example `P2L_WIFI_IFACE=wlan0`. Allowed interface characters
+   are ASCII letters, digits, `_`, `-`, and `.`, with length 1 through
+   `IFNAMSIZ - 1`.
 5. Start AP/application services only after `network-init` succeeds and
    `/run/p2l/network-ready` exists. Install `/etc/p2l/hostapd.conf` and
    `/etc/catplay/catplay.conf` as symlinks to the matching `/run/p2l` files.
@@ -48,11 +49,21 @@ When persist is ready, `/persist/system` has mode 0700. Its `device-id` and
 newline, mode 0600. Existing values must agree with hardware; a mismatch is fatal.
 The parent owns D-Bus machine-id links and SSH host key generation/storage.
 
-The Wi-Fi driver must implement `ETHTOOL_GPERMADDR` using the validated factory
-EEPROM address. The helper never reads the current interface address. Zero, ff,
-multicast and locally administered factory MACs fail network initialization;
-SID-based identity remains available. The default name is `LynxAir-` followed by
-the last four factory MAC hex digits in uppercase.
+The Wi-Fi driver must implement `ETHTOOL_GPERMADDR`. The helper reads the
+permanent address rather than deriving identity from the current interface
+address. Zero, ff, multicast and locally administered permanent MACs fail
+network initialization; SID-based identity remains available. Normally, the
+default name is `LynxAir-` followed by the last four permanent MAC hex digits
+in uppercase.
+
+AIC8800D80's SDIO driver reports `88:00:33:77:xx:xx` as `ETHTOOL_GPERMADDR`
+even when it generates the last two bytes randomly. When that prefix is
+reported, `p2l-device` retains the reported address in `factory_mac`
+(`/run/p2l/factory-mac`) for diagnostics, derives a deterministic locally
+administered unicast address `02:<last 5 bytes of public SID>` and default name
+`LynxAir-<last 4 uppercase SID hex digits>`, and during `network-init` checks
+and sets the Wi-Fi interface address via `SIOCGIFHWADDR`/`SIOCSIFHWADDR` (or
+writes `/run/p2l/test-wlan-address` in `P2L_TEST_FACTORY_MAC` fixture builds).
 
 ## Config and name semantics
 
@@ -144,7 +155,8 @@ The suite compiles production and fixture variants with
 `-std=c11 -Wall -Wextra -Werror -O2`, and creates a unique temporary fixture root.
 It does not access real SID, Wi-Fi, ADB, USB or flash. Its separate mock app is
 compiled into that root. It covers endian/invalid/ambiguous SID, immutable identity,
-name validation and reboot lifecycle, JSON/TOML/SSID escaping, template failures,
+name and Wi-Fi password validation and reboot lifecycle, AIC `88:00:33:77:`
+SID-derived AP identity fallback, JSON/TOML/SSID escaping, template failures,
 factory reset preservation and symlink boundaries, reset-app ordering/failure/
 timeout, and concurrent CLI status publication. Hardware validation belongs to
 the parent session.
