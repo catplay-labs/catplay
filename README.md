@@ -55,7 +55,6 @@ This fork's Yocto firmware and recovery tools support two V851S SPI NOR referenc
 * **iOS & modes**: Upstream has only been tested on iOS 26 and later; CarPlay Ultra is not supported.
 * **Metadata & GPS sync**: Head-unit GPS is not yet forwarded back to the iPhone. Navigation guidance (HUD) and Now Playing metadata have basic bridging via `carplay-rcs` / `catplay_csm`, though coverage remains incomplete across CarPlay and head-unit variations.
 * **Frequent reconnects**: Repeatedly unplugging and replugging the adapter can cause iOS to ignore CarPlay connection prompts. If this happens, manually disconnect from the adapter's Wi-Fi network on the iPhone and disable **Auto-Join**.
-* **Honda cluster HUD**: Over CarLife, the instrument-cluster HUD may remain visible after navigation ends until the final voice prompt finishes playing.
 
 ## Acknowledgments
 
