@@ -1,8 +1,10 @@
 //! PCM adaptation for native CarLife audio. Input is already decoded signed i16.
 //!
-//! Ch3 is 48 kHz stereo s16le in exactly 4096-byte packets. Ch4 is mono s16le
-//! in 20 ms packets at the caller's selected rate. Ch5 VR output uses 20 ms
-//! packets of 16 kHz mono s16le regardless of the Ch4 rate. This crate
+//! Ch3 is 48 kHz stereo s16le in exactly 4096-byte packets. Ch4 `Voice` is mono
+//! s16le in 20 ms packets at the caller's selected rate, while `Navi` sends
+//! resampled Ch4 chunks immediately up to 10,240 bytes per packet without tail
+//! padding. Ch5 VR output uses 20 ms packets of 16 kHz mono s16le regardless of
+//! the Ch4 rate. This crate
 //! has no playback queue, codec, transport, pacing thread, or TxQueue consumer.
 //! Queue acceptance does not imply USB delivery or peer acknowledgement.
 //! Each writer retains at most one output packet and a split input frame.

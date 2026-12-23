@@ -4,14 +4,14 @@ mod call;
 mod duplex;
 mod probe;
 use super::{AudioMetrics, Role, audio_proxy::Player, pcm::AssistantWriter};
+#[cfg(test)]
+use crate::config::SiriReplyChannel;
 use crate::{
     AppResult,
     config::Config,
     diagnostics::{monitor::Monitor, probes::MicMeasurements},
     proxy_rpc::car_manager::CarManager,
 };
-#[cfg(test)]
-use crate::config::SiriReplyChannel;
 use bytes::Bytes;
 use call::Calls;
 use catplay_carplay::modes::{EntityEnum, SpeechMode, SpeechState};
@@ -328,7 +328,11 @@ impl AudioArbiter {
             }
             state.end_prompt(link, "replacement");
             link.timeline("phone->app", "prompt.start", || json!({"role":format!("{:?}",stream.role)}));
-            let writer = link.pcm_writer(PcmRole::Voice, stream.format)?;
+            let pcm_role = match stream.role {
+                Role::Nav => PcmRole::Navi,
+                _ => PcmRole::Voice,
+            };
+            let writer = link.pcm_writer(pcm_role, stream.format)?;
             state.ch4_finished = false;
             state.prompt_writer = Some((stream.role, writer));
             state.owner = token;

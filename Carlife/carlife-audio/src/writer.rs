@@ -3,11 +3,13 @@ use std::{error::Error, fmt, io};
 
 pub const DEFAULT_CH4_RATE: u32 = 16_000;
 pub const MEDIA_PACKET_BYTES: usize = 4096;
+const NAVI_PACKET_BYTES: usize = 10_240;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Media,
     Voice,
+    Navi,
     Vr,
 }
 pub enum Packet {
@@ -103,21 +105,21 @@ impl Error for PcmError {
 /// output packet goes directly to the selected sink.
 pub struct PcmWriter {
     send: Box<dyn FnMut(Packet) -> io::Result<()> + Send + Sync>,
+    role: Role,
     input: PcmFormat,
     output: PcmFormat,
     resampler: Resampler,
     scratch: [i16; SCRATCH_SAMPLES],
     partial: [i16; 2],
     partial_len: usize,
-    packet: [i16; MEDIA_PACKET_BYTES / 2],
+    packet: Vec<i16>,
     packet_len: usize,
-    packet_samples: usize,
     packet_clock_frames: u64,
     finishing: bool,
     totals: PcmReport,
 }
 impl PcmWriter {
-    /// Queues INIT immediately. `ch4_rate` is used only for Voice; use
+    /// Queues INIT immediately. `ch4_rate` is used only for Voice/Navi; use
     /// DEFAULT_CH4_RATE for the normal 16 kHz mono lane. The caller must own the
     /// selected lane exclusively until finish has succeeded (see crate docs).
     pub fn new(
@@ -129,7 +131,7 @@ impl PcmWriter {
         let output = match role {
             Role::Media => PcmFormat::MEDIA,
             Role::Vr => PcmFormat::MICROPHONE,
-            Role::Voice => PcmFormat {
+            Role::Voice | Role::Navi => PcmFormat {
                 sample_rate: ch4_rate,
                 channels: 1,
                 sample_bits: 16,
@@ -143,20 +145,22 @@ impl PcmWriter {
             };
             return Err(PcmError::Queue { source, report });
         }
+        let packet_samples = match role {
+            Role::Media => MEDIA_PACKET_BYTES / 2,
+            Role::Voice | Role::Vr => output.sample_rate as usize / 50,
+            Role::Navi => NAVI_PACKET_BYTES / 2,
+        };
         Ok(Self {
             send: Box::new(send),
+            role,
             input,
             output,
             resampler,
             scratch: [0; SCRATCH_SAMPLES],
             partial: [0; 2],
             partial_len: 0,
-            packet: [0; MEDIA_PACKET_BYTES / 2],
+            packet: vec![0; packet_samples],
             packet_len: 0,
-            packet_samples: match role {
-                Role::Media => MEDIA_PACKET_BYTES / 2,
-                Role::Voice | Role::Vr => output.sample_rate as usize / 50,
-            },
             packet_clock_frames: 0,
             finishing: false,
             totals: PcmReport::default(),
@@ -195,17 +199,13 @@ impl PcmWriter {
             for index in 0..count {
                 self.packet[self.packet_len] = self.scratch[index];
                 self.packet_len += 1;
-                if self.packet_len == self.packet_samples
-                    && let Err(error) = self.try_packet()
-                {
-                    self.totals.dropped_samples += self.packet_len as u64;
-                    self.totals.dropped_packets += 1;
-                    self.advance_packet();
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
+                if self.packet_len == self.packet.len() {
+                    self.send_or_drop(&mut first_error);
                 }
             }
+        }
+        if self.role == Role::Navi && self.packet_len != 0 {
+            self.send_or_drop(&mut first_error);
         }
         let report = self.since(before);
         match first_error {
@@ -214,7 +214,8 @@ impl PcmWriter {
         }
     }
 
-    /// Zero-pads the final partial packet, then queues STOP. Queue errors retain
+    /// Navi flushes on every push. For fixed-size streams, zero-pad the last
+    /// partial packet before queuing STOP. Queue errors retain
     /// that one packet or pending STOP for a later finish call; STOP cannot pass
     /// rejected tail data. Once finishing starts, push is closed. Successful
     /// repeated finish calls are idempotent. An incomplete input stereo frame
@@ -233,9 +234,9 @@ impl PcmWriter {
         }
         self.finishing = true;
         if self.packet_len != 0 {
-            let padding = self.packet_samples - self.packet_len;
-            self.packet[self.packet_len..self.packet_samples].fill(0);
-            self.packet_len = self.packet_samples;
+            let padding = self.packet.len() - self.packet_len;
+            self.packet[self.packet_len..].fill(0);
+            self.packet_len = self.packet.len();
             self.totals.padded_samples += padding as u64;
             if let Err(source) = self.try_packet() {
                 return Err(PcmError::Queue {
@@ -288,6 +289,15 @@ impl PcmWriter {
     fn timestamp_ms(&self) -> u32 {
         (self.packet_clock_frames * 1000 / u64::from(self.output.sample_rate)) as u32
     }
+    fn send_or_drop(&mut self, first_error: &mut Option<io::Error>) {
+        if let Err(error) = self.try_packet() {
+            self.totals.dropped_samples += self.packet_len as u64;
+            self.totals.dropped_packets += 1;
+            self.advance_packet();
+            first_error.get_or_insert(error);
+        }
+    }
+
     fn try_packet(&mut self) -> io::Result<()> {
         let mut payload = Vec::with_capacity(self.packet_len * 2);
         for sample in &self.packet[..self.packet_len] {
