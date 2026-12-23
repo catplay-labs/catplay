@@ -17,7 +17,7 @@ impl CarManager {
         let diag = self.trace_diagnostics().cloned();
         PcmWriter::new(
             move |packet| {
-                if role == PcmRole::Voice
+                if matches!(role, PcmRole::Voice | PcmRole::Navi)
                     && let Some(d) = &diag
                     && d.timeline_enabled()
                 {
@@ -44,12 +44,12 @@ impl CarManager {
                     }),
                     (PcmRole::Media, Packet::Data { timestamp_ms, data }) => sink.media(Music::Pcm { timestamp_ms, data }),
                     (PcmRole::Media, Packet::Ended { .. }) => sink.media(Music::Ended),
-                    (PcmRole::Voice, Packet::Format(f)) => sink.navi(Navi::Format {
+                    (PcmRole::Voice | PcmRole::Navi, Packet::Format(f)) => sink.navi(Navi::Format {
                         rate: f.sample_rate,
                         channels: f.channels.into(),
                     }),
-                    (PcmRole::Voice, Packet::Data { timestamp_ms, data }) => sink.navi(Navi::Pcm { timestamp_ms, data }),
-                    (PcmRole::Voice, Packet::Ended { .. }) => sink.navi(Navi::Ended),
+                    (PcmRole::Voice | PcmRole::Navi, Packet::Data { timestamp_ms, data }) => sink.navi(Navi::Pcm { timestamp_ms, data }),
+                    (PcmRole::Voice | PcmRole::Navi, Packet::Ended { .. }) => sink.navi(Navi::Ended),
                     (PcmRole::Vr, _) => unreachable!("assistant audio uses assistant_writer"),
                 }
                 Ok(())

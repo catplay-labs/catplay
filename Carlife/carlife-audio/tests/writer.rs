@@ -439,3 +439,150 @@ fn vr_resamples_stereo_to_fixed_16khz_mono_and_pads_a_twenty_ms_tail() {
     assert_eq!(&tail[..160], &[-1000; 160]);
     assert_eq!(&tail[160..], &[0; 160]);
 }
+
+#[test]
+fn navi_flushes_resampled_chunks_up_to_10240_bytes_with_continuous_pts_and_no_tail_padding() {
+    let tx = Output::default();
+    let sink = tx.clone();
+    let mut writer = PcmWriter::new(
+        move |p| {
+            sink.lock().unwrap().packets.push(p);
+            Ok(())
+        },
+        Role::Navi,
+        PcmFormat::MICROPHONE,
+        DEFAULT_CH4_RATE,
+    )
+    .unwrap();
+    let first: Vec<i16> = (0..100).map(|i| i + 1).collect();
+    let r1 = writer.push(&first).unwrap();
+    assert_eq!(r1.accepted_samples, 100);
+    assert_eq!(r1.buffered_samples, 0);
+    assert_eq!(r1.accepted_packets, 1);
+
+    let second: Vec<i16> = (100..421).map(|i| i + 1).collect();
+    let r2 = writer.push(&second).unwrap();
+    assert_eq!(r2.accepted_samples, 321);
+    assert_eq!(r2.buffered_samples, 0);
+
+    // 100 ms (3200 B) stays a single packet because only >10240 B chunks split.
+    let third: Vec<i16> = (421..2021).map(|i| i + 1).collect();
+    let r3 = writer.push(&third).unwrap();
+    assert_eq!(r3.accepted_samples, 1600);
+    assert_eq!(r3.accepted_packets, 1);
+    assert_eq!(r3.buffered_samples, 0);
+
+    // 6000 samples (12000 B) exceeds 10240 B and splits into 10240 B + 1760 B.
+    let fourth: Vec<i16> = (2021..8021).map(|i| (i % 30000) as i16 + 1).collect();
+    let r4 = writer.push(&fourth).unwrap();
+    assert_eq!(r4.accepted_samples, 6000);
+    assert_eq!(r4.accepted_packets, 2);
+    assert_eq!(r4.buffered_samples, 0);
+
+    let end = writer.finish().unwrap();
+    assert_eq!(end.padded_samples, 0);
+    assert_eq!(end.accepted_packets, 0);
+    accounting(writer.stats());
+
+    let messages = drain(&tx);
+    assert_eq!(messages.len(), 7);
+    assert_eq!(format(&messages[0]), PcmFormat::MICROPHONE);
+    assert_eq!(messages[1..].iter().map(timestamp).collect::<Vec<_>>(), [0, 6, 26, 126, 446, 501]);
+    assert_eq!(
+        messages[1..6]
+            .iter()
+            .map(|m| data(m).len())
+            .collect::<Vec<_>>(),
+        [200, 642, 3200, 10240, 1760]
+    );
+    let combined: Vec<i16> = messages[1..6].iter().flat_map(pcm).collect();
+    let expected: Vec<i16> = [first, second, third, fourth].concat();
+    assert_eq!(combined, expected);
+}
+
+#[test]
+fn navi_preserves_resampled_pcm_across_variable_chunks() {
+    let input_24k = PcmFormat {
+        sample_rate: 24_000,
+        channels: 1,
+        sample_bits: 16,
+    };
+    let tx_24 = Output::default();
+    let sink_24 = tx_24.clone();
+    let mut navi_24 = PcmWriter::new(
+        move |p| {
+            sink_24.lock().unwrap().packets.push(p);
+            Ok(())
+        },
+        Role::Navi,
+        input_24k,
+        DEFAULT_CH4_RATE,
+    )
+    .unwrap();
+    let src: Vec<i16> = (0..10_000).map(|i| ((i * 193) % 20000) as i16).collect();
+    let mut ref_resampler = lycarplay_carlife_audio::Resampler::new(input_24k, PcmFormat::MICROPHONE).unwrap();
+    let mut expected_resampled = Vec::new();
+    ref_resampler
+        .process_into(&src, &mut expected_resampled)
+        .unwrap();
+    for chunk in [&src[..150], &src[150..525], &src[525..]] {
+        navi_24.push(chunk).unwrap();
+        assert_eq!(navi_24.stats().buffered_samples, 0);
+    }
+    assert_eq!(navi_24.finish().unwrap().padded_samples, 0);
+    accounting(navi_24.stats());
+    let msgs_24 = drain(&tx_24);
+    let pcm_24: Vec<i16> = msgs_24[1..msgs_24.len() - 1].iter().flat_map(pcm).collect();
+    assert_eq!(pcm_24, expected_resampled);
+    assert!(
+        msgs_24[1..msgs_24.len() - 1]
+            .iter()
+            .all(|m| data(m).len() <= 10_240)
+    );
+}
+
+#[test]
+fn navi_uses_the_same_byte_limit_at_48_khz() {
+    let fmt_48k = PcmFormat {
+        sample_rate: 48_000,
+        channels: 1,
+        sample_bits: 16,
+    };
+    let tx_48 = Output::default();
+    let mut navi_48 = writer_for(tx_48.clone(), Role::Navi, fmt_48k, 48_000).unwrap();
+    assert_eq!(navi_48.output_format(), fmt_48k);
+    let samples_48: Vec<i16> = (0..6000).map(|i| (i % 1000) as i16).collect();
+    navi_48.push(&samples_48).unwrap();
+    assert_eq!(navi_48.finish().unwrap().padded_samples, 0);
+    accounting(navi_48.stats());
+    let msgs_48 = drain(&tx_48);
+    assert_eq!(data(&msgs_48[1]).len(), 10_240);
+    assert_eq!(timestamp(&msgs_48[1]), 0);
+    assert_eq!(data(&msgs_48[2]).len(), 1760);
+    assert_eq!(timestamp(&msgs_48[2]), 106);
+    assert_eq!(timestamp(&msgs_48[3]), 125);
+}
+
+#[test]
+fn navi_rejected_short_packet_advances_pts_without_replaying_samples() {
+    let tx = Output::default();
+    let mut writer = writer_for(tx.clone(), Role::Navi, PcmFormat::MICROPHONE, DEFAULT_CH4_RATE).unwrap();
+    for _ in 0..4 {
+        writer.push(&[1; 160]).unwrap();
+    }
+    let error = writer.push(&[2; 80]).unwrap_err();
+    assert!(error.full());
+    let report = error.report();
+    assert_eq!(report.dropped_samples, 80);
+    assert_eq!(report.dropped_packets, 1);
+    assert_eq!(report.buffered_samples, 0);
+    assert_eq!(drain(&tx).len(), 5);
+    writer.push(&[3; 5120]).unwrap();
+    writer.finish().unwrap();
+    let messages = drain(&tx);
+    assert_eq!(messages.len(), 2);
+    assert_eq!(timestamp(&messages[0]), 45);
+    assert_eq!(pcm(&messages[0]), vec![3; 5120]);
+    assert!(matches!(messages[1], Packet::Ended { timestamp_ms: 365 }));
+    accounting(writer.stats());
+}

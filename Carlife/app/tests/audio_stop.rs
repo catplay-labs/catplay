@@ -169,3 +169,35 @@ fn reconnect_discards_unstarted_music_before_playing_new_pcm() {
     };
     assert_eq!(data[0], 42);
 }
+
+#[test]
+fn navigation_sends_variable_chunks_without_padding_while_alert_pads_twenty_ms() {
+    let link = fixture();
+    let mut navi = link.0.outlet.take_navi().unwrap();
+    let fmt = AudioStreamBasicDescription::fill_pcm(16000, 16, 16, 1, false);
+    for (id, role, expected_bytes, expected_padded) in [(1, Role::Nav, 200usize, 0u64), (2, Role::Alert, 640usize, 220u64)] {
+        let mut p = Player::new(link.clone(), 1, id, role, fmt, Monitor::new(Diagnostics::new()));
+        let (mut pcm, rx) = RingBuffer::spsc(4096);
+        p.init(rx, fmt).unwrap();
+        pcm.write(&[id as i16; 100]);
+        p.on_event(AudioPlayerEvent::Stop);
+        assert!(matches!(navi.try_recv(), Ok(Navi::Format { rate: 16000, channels: 1 })));
+        let Ok(Navi::Pcm { timestamp_ms, data }) = navi.try_recv() else {
+            panic!("expected Navi::Pcm for {role:?}");
+        };
+        assert_eq!(timestamp_ms, 0);
+        assert_eq!(data.len(), expected_bytes);
+        assert!(matches!(navi.try_recv(), Ok(Navi::Ended)));
+        assert_eq!(link.audio(role).padded.load(Ordering::Relaxed), expected_padded);
+    }
+    let mut p = Player::new(link.clone(), 1, 3, Role::Nav, fmt, Monitor::new(Diagnostics::new()));
+    let (mut pcm, rx) = RingBuffer::spsc(8192);
+    p.init(rx, fmt).unwrap();
+    pcm.write(&[3; 6000]);
+    p.on_event(AudioPlayerEvent::Stop);
+    assert!(matches!(navi.try_recv(), Ok(Navi::Format { rate: 16000, channels: 1 })));
+    assert!(matches!(navi.try_recv(), Ok(Navi::Pcm { timestamp_ms: 0, data }) if data.len() == 10_240));
+    assert!(matches!(navi.try_recv(), Ok(Navi::Pcm { timestamp_ms: 320, data }) if data.len() == 1760));
+    assert!(matches!(navi.try_recv(), Ok(Navi::Ended)));
+    assert!(navi.is_empty());
+}
