@@ -2,12 +2,12 @@
 
 English · [简体中文](README.zh-CN.md)
 
-# CatPlay (CarLife / LY2872 Fork)
+# CatPlay (CarLife / LY2872 & LY8952 Fork)
 
 [CatPlay](https://github.com/catplay-labs/catplay) implements both the transmitter and receiver sides of CarPlay in Rust, supporting wired USB as well as wireless Wi-Fi and Bluetooth connections. It provides its own AirPlay, HomeKit, MFi, and iAP2 protocol stacks for embedded Linux without relying on a proprietary CarPlay SDK. Its bundled **Carplay2Air** application runs on low-cost adapters with an Apple MFi chip using custom Yocto-based firmware to add wireless CarPlay to cars that only support wired CarPlay.
 
-This fork builds on upstream [CatPlay `f348f3d`](https://github.com/catplay-labs/catplay/commit/f348f3d1ef6976896cff1c09c80de96c2dcc1cbb). It keeps compile-time output selection (`output-carplay` and `output-carlife` are mutually exclusive; only the CarLife output has been verified on hardware in this fork) and focuses on two additions:
-1. Porting to the **LY2872** reference board (Allwinner V851S + RTL8733BS + 64 MiB RAM + 16 MiB SPI NOR), complete with a Yocto firmware layer and a built-in web console for device management, configuration, and diagnostic log export.
+This fork builds on upstream [CatPlay `v0.40.0` (`bcbc40e`)](https://github.com/catplay-labs/catplay/commit/bcbc40e1d76dd493d4c9472a28f20911f4b95c46), inheriting upstream's pure-Rust HomeKit cryptography, UI rendering/H.264 intra encoding, and audio codecs. It keeps compile-time output selection (`output-carplay` and `output-carlife` are mutually exclusive; only the CarLife output has been verified on hardware in this fork) and focuses on two additions:
+1. Porting to the **LY2872** (RTL8733BS) and **LY8952** (AIC8800D80) Allwinner V851S reference boards (64 MiB RAM + 16 MiB SPI NOR), complete with a Yocto firmware layer (upstream U-Boot SPL and mainline Linux), DMA-backed dual-color status LED feedback, and a built-in web console for device/hotspot management, configuration, and diagnostic log export.
 2. Implementing **CarPlay-to-CarLife (P2L)** in `Carlife/app` on top of the Rust CarLife library **[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs)** (see the [CarLife application guide](Carlife/README.md)), enabling wireless CarPlay on head units that only support wired Baidu CarLife.
 
 ## Why Rewrite This Firmware?
@@ -18,31 +18,37 @@ Most budget wireless adapters share the same off-the-shelf reference hardware (s
 * **Unreliable connections**: Cold-boot handshake failures, freezes after head-unit sleep/wake cycles, and audio stuttering during navigation prompts are common.
 * **Incomplete features with no way to debug**: Generic factory firmware makes heavy compromises across car models. When music fails to resume after a call, steering-wheel keys misbehave, or cluster HUD navigation stops updating, closed-source binaries leave no way to diagnose or tailor behavior for a specific head unit.
 
-The goal here is straightforward: **keep the inexpensive commodity hardware and replace the entire stock software stack**. The full pipeline is written in Rust and completely open source:
-* **Wireless CarPlay side (CatPlay)**: Reuses CatPlay's wireless receiver for Bluetooth, MFi, HomeKit, iAP2, AirPlay, and RTP.
-* **P2L bridge (`Carlife/app`)**: Advertises a 1280×720 display to the iPhone and passes H.264 video straight through without re-encoding (injecting missing SPS/PPS on keyframes when needed; only the local connection screen is rendered with `x264`). Audio is decoded once from AAC/Opus into CarLife PCM frames with unified arbitration for calls, Siri, prompts, and the microphone. Touch, media keys, and rotary inputs are translated to CarPlay HID reports, while navigation guidance (HUD) and media metadata are bridged over iAP2.
+The goal here is straightforward: **keep the inexpensive commodity hardware and replace the entire stock software stack**. The bridge is written in Rust and uses the following components.
+* **Wireless CarPlay side (CatPlay)**: Reuses upstream CatPlay's wireless receiver for Bluetooth, MFi, HomeKit, iAP2, AirPlay, and RTP, with fork refinements such as timestamp-bounded RTP packet-loss concealment.
+* **P2L bridge (`Carlife/app`)** invites the iPhone once the head unit supplies its display parameters and ends the CarPlay session on disconnect.
+  * Video passes through as 1280×720 H.264 with missing SPS/PPS added to keyframes as needed. Only the local connection screen needs encoding.
+  * Audio is decoded once and sent as CarLife PCM. Navigation prompts use variable-length packets. The bridge forwards call state to OpenLife so the voice channel can recover after hangup. See the [audio and connection guide](Carlife/README.md).
+  * Touch, media keys and rotary controls map to CarPlay HID input. The bridge also forwards navigation guidance and media metadata to the car.
 * **Wired CarLife side (OpenLife)**: Handles the CarLife session, transport, and head-unit-specific quirks.
 
 ## About OpenLife
 
-[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs) is an unofficial, open-source Rust CarLife protocol library (not affiliated with Baidu; derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl) and licensed under `GPL-3.0-or-later`). It is decoupled from CarPlay and structured as a multi-crate workspace (`openlife-proto`, `openlife-md`, `openlife-profiles`, `openlife-usb`, `openlife-tcp`, plus a reserved `openlife-hu`):
+[OpenLife (`openlife-rs`)](https://github.com/kuailezhiyuan/openlife-rs) is an unofficial, open-source Rust CarLife protocol library (not affiliated with Baidu; derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl) and licensed under `GPL-3.0-or-later`). It is decoupled from CarPlay and structured as a multi-crate workspace (`openlife-proto`, `openlife-md`, `openlife-profiles`, `openlife-usb`, `openlife-tcp`, `openlife-trace`, and the separate `openlife-hu` head-unit implementation):
 
 * **Multiple transports**: Supports Linux FunctionFS, Linux `/dev/usb_accessory` (USB AOA), 7-port TCP (useful for desktop mock head-unit testing), and arbitrary duplex byte streams. This fork's P2L app uses `/dev/usb_accessory` and TCP listen modes.
-* **Full MD protocol stack**: Manages CarLife handshake and authentication (v2 MD5 challenge and optional RSA signing), keepalives, and control, video, media (`MEDIA`), navigation prompt (`TTS`), microphone (`VR`), touch/key input, subscription, and vehicle data channels.
+* **Mobile device (MD) protocol**: Manages CarLife handshake and authentication (v2 MD5 challenge and optional RSA signing), keepalives, and control, video, media (`MEDIA`), navigation prompt (`TTS`), microphone (`VR`), touch/key input, subscription, and vehicle data channels.
 * **Decoupled head-unit profiles (`openlife-profiles`)**: Selects per-head-unit behavior by the reported channel ID, separating quirks—such as fixed resolution, pause keepalives, foreground video recovery, frame-size limits, video queue/IDR recovery, stale media PCM expiry, duplicate touch-down filtering, Siri half-duplex handoff, and HUD throttling/road-name formatting—from the core state machine.
 
-## Verified Environment & Quick Start
+## Supported Hardware, Verified Environment & Quick Start
 
-This fork has only been verified on the following hardware and vehicle so far (`LY8952` currently has offline development tooling only):
+This fork's Yocto firmware and recovery tools support two V851S SPI NOR reference boards, and on-vehicle testing so far covers `LY2872` on an 11th-gen Honda Civic:
 
-* **Adapter board**: `LY2872` (Allwinner V851S / RTL8733BS / 64 MiB RAM / 16 MiB SPI NOR / Apple MFi chip)
-* **Test vehicle**: 11th-gen Dongfeng Honda Civic (**Honda CONNECT 3.0**)
+* **Supported adapter boards** (both Allwinner V851S / 64 MiB RAM / 16 MiB SPI NOR / Apple MFi chip):
+  * **`LY2872`**: RTL8733BS Wi-Fi/Bluetooth combo (MFi v2) — verified on hardware and road-tested.
+  * **`LY8952`**: AIC8800D80 Wi-Fi/Bluetooth combo (MFi v3) — flashed and boot-tested on hardware, including USB, Wi-Fi access point and Bluetooth startup.
+* **Status LED**: Both boards use the onboard SPI LED (with DMA-backed transfers for smooth animation during boot) to show connection state—steady purple while waiting for the head unit, breathing cyan-blue once the head unit is ready and waiting for an iPhone, off while projecting, and dim amber during reboot.
+* **Road-tested vehicle**: 11th-gen Dongfeng Honda Civic (**Honda CONNECT 3.0**)
   * **Head unit**: 9-inch center display + 10.2-inch digital instrument cluster; factory wired Baidu CarLife (USB AOA) only
   * **CarLife channel ID**: `20772104` (built-in profile in `openlife-profiles`)
   * *Note: Other Honda models running the same generation of Honda CONNECT 3.0 should behave similarly, though they have not been road-tested.*
-* **Firmware build**: Built with Yocto—follow the [LY2872 platform guide](Carlife/platform/README.md) to build and flash an image. For application configuration, the web console (`http://192.168.50.2/`), and host tests, see the [CarLife application guide](Carlife/README.md).
+* **Firmware & usage**: Follow the [platform guide](Carlife/platform/README.md) to build, recover, and flash a Yocto image. For application configuration, the web console (`http://192.168.50.2/`, including device name and Wi-Fi hotspot password management), and host tests, see the [CarLife application guide](Carlife/README.md).
 
-> **Note**: Adapters sold under the same product name may ship with different PCBs. Although `LY2872` (SPI NOR + RTL8733BS) and upstream `V851S3` (NAND + AIC8800D80) share the V851S SoC, their firmware images are **not** interchangeable—always verify your hardware before flashing. For other boards or prebuilt wired-CarPlay firmware, refer directly to the [upstream repository](https://github.com/catplay-labs/catplay).
+> **Note**: Adapters sold under the same product name may ship with different PCBs. Although `LY2872` (SPI NOR + RTL8733BS), `LY8952` (SPI NOR + AIC8800D80), and upstream `V851S3` (NAND + AIC8800D80) share the V851S SoC, their firmware images are **not** interchangeable—always verify your board and flash type before flashing. For other boards or prebuilt wired-CarPlay firmware, refer directly to the [upstream repository](https://github.com/catplay-labs/catplay).
 
 ## Known Limitations
 
@@ -53,7 +59,7 @@ This fork has only been verified on the following hardware and vehicle so far (`
 
 ## Acknowledgments
 
-* CatPlay and Carplay2Air are developed by [catplay-labs and contributors](https://github.com/catplay-labs/catplay) (this fork is based on `f348f3d`).
-* [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) (pinned at `cc07843` in P2L) is derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl).
+* CatPlay and Carplay2Air are developed by [catplay-labs and contributors](https://github.com/catplay-labs/catplay) (this fork is based on `v0.40.0` / `bcbc40e`).
+* [OpenLife](https://github.com/kuailezhiyuan/openlife-rs) (pinned at `235f91c` in P2L) is derived from [`0x5e/cp2cl`](https://github.com/0x5e/cp2cl).
 * See [Sources and notices](Carlife/README.md#sources-and-notices) for component provenance and licenses.
 * Based on [LIVI](https://github.com/f-io/LIVI) by Lasse Heitgres.
