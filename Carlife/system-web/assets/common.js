@@ -436,11 +436,17 @@
         show('hardware-result','已收到 WAV 文件，请在浏览器下载中保存。');
         return;
       }
-      const path = id === 'hud' ? '/carlife/api/diag/test_hud' : probePath;
+      const path = id === 'hud'
+        ? '/carlife/api/diag/test_hud'
+        : id === 'recover-main-audio'
+          ? '/carlife/api/diag/recover_main_audio'
+          : id === 'borrow-main-audio'
+            ? '/carlife/api/diag/borrow_main_audio'
+            : probePath;
       const result = await request(path,mode ? {mode,probe_id:probeId} : {},{timeout:16000});
       show('hardware-raw',json(result.data));
       if (result.status === 202) show('hardware-result','测试请求已受理，尚未收到完成结果。');
-      else show('hardware-result',mode ? probeSummary(mode,result.data) : '已收到真实测试结果，请结合原始结果和车机表现判断。');
+      else show('hardware-result',mode ? probeSummary(mode,result.data) : id === 'recover-main-audio' ? '已执行 TakeMainAudio → UntakeMainAudio 恢复 CarPlay 主音频。' : id === 'borrow-main-audio' ? '已执行 BorrowMainAudio → UnborrowMainAudio 借还 CarPlay 主音频。' : '已收到真实测试结果，请结合原始结果和车机表现判断。');
     } catch (error) {
       if (mode && error.status === 409 && await stopRequest) {
         report('停止后音频测试中断',error);

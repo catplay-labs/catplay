@@ -654,14 +654,15 @@ test('probe conflicts and invalid statistics are visible and never reported as s
 test('original duplex and HUD keep empty POST bodies, recording still downloads WAV without a stop button',async()=>{
   const h=await hardwareHarness(url=>url.endsWith('.wav') ? {ok:true,status:200,blob:async()=>new Blob(['RIFF'])} : reply({}));
   const byId=h.doc.getElementById;
-  for (const id of ['duplex','hud','record']) {
+  for (const id of ['duplex','hud','record','recover-main-audio','borrow-main-audio']) {
     const pending=byId(id).click();
     assert.equal(byId('cancel-probe').hidden,true);
     await pending;
   }
-  assert.deepEqual(h.calls.slice(-3).map(([url,o])=>[url,o.method,o.body]),[
-    [probePath,'POST','{}'],['/carlife/api/diag/test_hud','POST','{}'],['/carlife/api/diag/record_ch5.wav',undefined,undefined]
+  assert.deepEqual(h.calls.slice(-5).map(([url,o])=>[url,o.method,o.body]),[
+    [probePath,'POST','{}'],['/carlife/api/diag/test_hud','POST','{}'],['/carlife/api/diag/record_ch5.wav',undefined,undefined],['/carlife/api/diag/recover_main_audio','POST','{}'],['/carlife/api/diag/borrow_main_audio','POST','{}']
   ]);
+  assert.match(byId('hardware-result').textContent,/BorrowMainAudio/);
   assert.equal(h.doc.body.children.at(-1).download,'lynxair-ch5-5s.wav');
   for(const timer of h.timers.filter(t=>t.ms===60000))timer.callback();
   assert.deepEqual(h.errors,[]);

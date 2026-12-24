@@ -47,6 +47,7 @@ pub(crate) struct Inner {
     pub(crate) tbt_subscribed: AtomicBool,
     assistant_mode: std::sync::atomic::AtomicU8,
     pub(super) metadata: Mutex<Metadata>,
+    main_audio_recovery: Mutex<Option<(u64, Option<Arc<AtomicBool>>, catplay_util::AbortOnDropHandle<()>)>>,
 }
 fn default_assistant_mode(channel: crate::config::SiriReplyChannel) -> openlife_md::AssistantMode {
     match channel {
@@ -107,6 +108,7 @@ impl CarManager {
             tbt_subscribed: AtomicBool::new(false),
             assistant_mode: std::sync::atomic::AtomicU8::new(assistant_mode_code(assistant_mode)),
             metadata: Mutex::default(),
+            main_audio_recovery: Mutex::default(),
         }))
     }
     pub(crate) fn arbiter(&self) -> &AudioArbiter {
@@ -213,6 +215,16 @@ impl CarManager {
         }
     }
     pub fn release_phone(&self, owner: u64) -> bool {
+        {
+            let mut slot = self
+                .0
+                .main_audio_recovery
+                .lock()
+                .expect("main audio recovery mutex poisoned");
+            if slot.as_ref().is_some_and(|(phone, _, _)| *phone == owner) {
+                *slot = None;
+            }
+        }
         let mut source = self
             .0
             .video_source
@@ -477,6 +489,89 @@ use crate::audio::{
 };
 
 impl CarManager {
+    pub(crate) fn cancel_auto_main_audio_recovery(&self, owner: u64, monitor: &Monitor) {
+        let mut slot = self
+            .0
+            .main_audio_recovery
+            .lock()
+            .expect("main audio recovery mutex poisoned");
+        let cancel = slot.as_ref().is_some_and(|(phone, waiting, handle)| {
+            *phone == owner
+                && !handle.is_finished()
+                && waiting
+                    .as_ref()
+                    .is_some_and(|flag| flag.swap(false, Ordering::AcqRel))
+        });
+        if cancel {
+            *slot = None;
+            monitor.diagnostics().timeline("app", "main_audio.recovery", || {
+                serde_json::json!({"source":"hangup","mode":"borrow","step":"cancelled"})
+            });
+        }
+    }
+
+    pub(crate) fn start_main_audio_recovery(
+        &self,
+        phone: u64,
+        session: catplay_carplay::carplay_rx::AirPlayReceiverHandleRef,
+        monitor: &Monitor,
+        mode: crate::proxy_rpc::rx_bridge::RecoveryMode,
+        source: &'static str,
+        delay: Duration,
+    ) -> AppResult<tokio::sync::oneshot::Receiver<AppResult<serde_json::Value>>> {
+        let mut slot = self
+            .0
+            .main_audio_recovery
+            .lock()
+            .expect("main audio recovery mutex poisoned");
+        if slot.as_ref().is_some_and(|(_, _, handle)| !handle.is_finished()) {
+            return Err("已有 CarPlay 主音频恢复正在运行".into());
+        }
+        let waiting = (!delay.is_zero()).then(|| Arc::new(AtomicBool::new(true)));
+        let task_waiting = waiting.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let monitor = monitor.clone();
+        let link = self.clone();
+        monitor.diagnostics().timeline("app", "main_audio.recovery", || {
+            serde_json::json!({"source":source,"mode":mode.as_str(),"step":"scheduled","delay_ms":delay.as_millis() as u64})
+        });
+        let handle = catplay_util::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+                let still_waiting = task_waiting
+                    .as_ref()
+                    .is_some_and(|flag| flag.compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire).is_ok());
+                if !still_waiting || link.active_carplay_phone().ok() != Some(phone) {
+                    monitor.diagnostics().timeline("app", "main_audio.recovery", || {
+                        serde_json::json!({"source":source,"mode":mode.as_str(),"step":"skipped"})
+                    });
+                    let _ = tx.send(Err("CarPlay 会话已变化或处于通话中，跳过自动恢复".into()));
+                    return;
+                }
+            }
+            let result = crate::proxy_rpc::rx_bridge::recover_main_audio(session, &monitor, mode, source)
+                .await
+                .map(|state| {
+                    serde_json::json!({
+                        "ok": true,
+                        "action": "recover_main_audio",
+                        "mode": mode.as_str(),
+                        "main_audio": format!("{:?}", state.main_audio),
+                    })
+                });
+            let _ = tx.send(result);
+        });
+        *slot = Some((phone, waiting, handle));
+        Ok(rx)
+    }
+
+    pub(crate) fn phone_session(&self, phone: u64) -> Option<catplay_carplay::carplay_rx::AirPlayReceiverHandleRef> {
+        let control = self.0.control.lock().expect("control mutex poisoned");
+        let (control, _) = control.as_ref()?;
+        let phones = control.phones.lock().expect("phone sessions mutex poisoned");
+        phones.as_ref()?.get(&phone).cloned()
+    }
+
     pub(crate) fn control(&self) -> Option<Control> {
         let control = self.0.control.lock().expect("control mutex poisoned");
         if self.carplay_ready() {
@@ -510,7 +605,24 @@ impl CarManager {
                     }
                     TxAdapterOp::Modes { speech, phone_call } => {
                         link.speech_mode(phone, speech);
-                        link.phone_call_mode(phone, phone_call);
+                        if phone_call {
+                            link.cancel_auto_main_audio_recovery(phone, &monitor);
+                        }
+                        if link.phone_call_mode(phone, phone_call)
+                            && let Some(session) = phones.get(&phone).cloned()
+                            && let Err(error) = link.start_main_audio_recovery(
+                                phone,
+                                session,
+                                &monitor,
+                                crate::proxy_rpc::rx_bridge::RecoveryMode::Borrow,
+                                "hangup",
+                                Duration::from_millis(100),
+                            )
+                        {
+                            monitor.diagnostics().timeline("app", "main_audio.recovery", || {
+                                serde_json::json!({"source":"hangup","mode":"borrow","step":"skipped","error":error.to_string()})
+                            });
+                        }
                     }
                     TxAdapterOp::Screen(reply) => respond(phone, reply, Box::new(Screen::new(link.clone(), monitor.clone(), phone))),
                     TxAdapterOp::Audio {

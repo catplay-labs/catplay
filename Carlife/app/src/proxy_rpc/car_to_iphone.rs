@@ -5,6 +5,7 @@ pub(crate) enum Event {
     Touch(Vec<Contact>),
     VoiceKey { active: bool },
     Key { code: PanelCommand },
+    MusicSource { active: bool },
 }
 use crate::{AppResult, HEIGHT, TOUCH_UUID, WIDTH, monitor::Monitor};
 use catplay_carplay::{
@@ -175,7 +176,7 @@ impl Pending {
             // A Siri press already schedules its own release for press-only panels.
             Event::VoiceKey { active: false } => return,
             Event::VoiceKey { active: true } => (true, false),
-            Event::Key { .. } => (true, false),
+            Event::Key { .. } | Event::MusicSource { .. } => (true, false),
         };
         if !starts && !held {
             return;
@@ -358,6 +359,37 @@ impl Worker<'_> {
         result
     }
 
+    async fn music_source(&mut self, active: bool, monitor: &Monitor) -> AppResult<()> {
+        use catplay_carplay::modes::{ResourceConstraint, ResourceTransferPriority};
+        if !active {
+            let result = self
+                .phone
+                .take_audio(
+                    ResourceTransferPriority::UserInitiated,
+                    ResourceConstraint::UserInitiated,
+                    ResourceConstraint::UserInitiated,
+                )
+                .await;
+            monitor.diagnostics().timeline("app->phone", "music_source.mode", || {
+                serde_json::json!({"active":false,"step":"take_audio","ok":result.is_ok(),"error":result.as_ref().err().map(|e| format!("{e:?}"))})
+            });
+            return result.map(|_| ()).map_err(|e| format!("TakeMainAudio(music_source=false) 失败: {e:?}").into());
+        }
+        let untake = self.phone.untake_audio().await;
+        monitor.diagnostics().timeline("app->phone", "music_source.mode", || {
+            serde_json::json!({"active":true,"step":"untake_audio","ok":untake.is_ok(),"error":untake.as_ref().err().map(|e| format!("{e:?}"))})
+        });
+        if let Err(error) = &untake {
+            monitor.error("untake MainAudio on music_source=true", error);
+        }
+        if let Some((uuid, report)) = key_report(PanelCommand::Play) {
+            let up = hid(uuid, vec![0; report.len()], None);
+            self.key(hid(uuid, report, None), up, Duration::ZERO, monitor)
+                .await?;
+        }
+        untake.map(|_| ()).map_err(|e| format!("UntakeMainAudio(music_source=true) 失败: {e:?}").into())
+    }
+
     async fn step(&mut self, queue: &PhoneInput, monitor: &Monitor) {
         let (cancel, event) = {
             let mut pending = queue.pending.lock().expect("HID queue poisoned");
@@ -399,6 +431,9 @@ impl Worker<'_> {
                         .diagnostics()
                         .set_status("hid", serde_json::json!({"contacts":contacts}));
                 }
+                Event::MusicSource { active } => monitor
+                    .diagnostics()
+                    .set_status("hid", serde_json::json!({"music_source": active})),
             }
         }
         let result = match event {
@@ -436,6 +471,7 @@ impl Worker<'_> {
                     Ok(())
                 }
             }
+            Event::MusicSource { active } => self.music_source(active, monitor).await,
         };
         if let Err(error) = result {
             monitor.error("forward CarLife input to iPhone", &error);

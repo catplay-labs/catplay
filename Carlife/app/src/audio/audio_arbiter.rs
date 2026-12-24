@@ -628,6 +628,17 @@ impl CarManager {
         }
         Ok(())
     }
+    pub(crate) fn active_carplay_phone(&self) -> AppResult<u64> {
+        let state = self.arbiter().voice();
+        let Some(phone) = state.phone else {
+            return Err("当前未连接 CarPlay 会话，无法恢复主音频".into());
+        };
+        if state.phone_call || state.calls.blocks() {
+            return Err("当前处于通话中，请挂断后再恢复 CarPlay 主音频".into());
+        }
+        Ok(phone)
+    }
+
     pub(crate) fn open_speech(&self, phone: u64, id: u64, format: PcmFormat) {
         let mut state = self.arbiter().voice();
         if state.phone != Some(phone) {
@@ -680,11 +691,12 @@ impl CarManager {
         self.arbiter().wake();
     }
 
-    pub(crate) fn phone_call_mode(&self, phone: u64, active: bool) {
+    pub(crate) fn phone_call_mode(&self, phone: u64, active: bool) -> bool {
         let mut state = self.arbiter().voice();
         if state.phone != Some(phone) || state.phone_call == active {
-            return;
+            return false;
         }
+        let hangup = state.phone_call && !active;
         self.timeline("phone->app", "phone.call", || json!({"active":active}));
         state.phone_call = active;
         let next = if active { PhoneState::Active } else { PhoneState::Idle };
@@ -692,6 +704,7 @@ impl CarManager {
             state.phone_states.push_back(next);
         }
         self.arbiter().wake();
+        hangup
     }
 
     pub(crate) fn speech_mode(&self, phone: u64, mode: SpeechState) {

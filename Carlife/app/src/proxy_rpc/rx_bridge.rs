@@ -1,11 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::{str::FromStr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use catplay_carplay::{
     audio::{AudioPlayerBox, AudioRecorderBox, AudioStreamBasicDescription},
     carplay_rx::{AirPlayReceiverHandleRef, AirPlayReceiverSink},
     common::{AirPlayBonjourEntry, AirPlayFeature},
-    modes::{AirPlayModeState, AppState, AppStateEnum, ChangeModes, EntityEnum, ResourceConstraint, SpeechMode},
+    modes::{AirPlayModeState, AppState, AppStateEnum, ChangeModes, EntityEnum, ResourceConstraint, ResourceTransferPriority, SpeechMode},
     msg::{
         AudioFormat, AudioFormatStruct, AudioLatency, AudioType, ControllerFeature, Display, DisplayFeature, ExtendedFeature,
         InfoMessageResponse, PrimaryInputDevice, StreamType,
@@ -31,6 +31,7 @@ pub struct Receiver {
     session: Option<AirPlayReceiverHandleRef>,
     config: Arc<Config>,
     mfi: catplay_mfi::MfiDeficeRef,
+    bt_adapter: Option<String>,
 }
 
 impl Receiver {
@@ -42,15 +43,60 @@ impl Receiver {
             mfi,
             config,
             session: None,
+            bt_adapter: None,
         }
     }
+
+    pub fn with_bt_adapter(mut self, adapter: impl Into<String>) -> Self {
+        self.bt_adapter = Some(adapter.into());
+        self
+    }
+
+    async fn resolve_local_bt_mac(&self) -> Option<String> {
+        let adapter = self.bt_adapter.as_deref()?;
+        let manager = catplay_bt::BluezManager::new();
+        match tokio::time::timeout(Duration::from_millis(500), manager.get_address(adapter)).await {
+            Ok(Ok(raw)) => match normalize_bt_mac(&raw) {
+                Ok(mac) => Some(mac),
+                Err(error) => {
+                    self.monitor.error(
+                        &format!("validate local Bluetooth adapter {adapter} address for CarPlay /info"),
+                        &error,
+                    );
+                    None
+                }
+            },
+            Ok(Err(error)) => {
+                self.monitor.error(
+                    &format!("read local Bluetooth adapter {adapter} address for CarPlay /info"),
+                    &error,
+                );
+                None
+            }
+            Err(error) => {
+                self.monitor.error(
+                    &format!("read local Bluetooth adapter {adapter} address for CarPlay /info (timed out)"),
+                    &error,
+                );
+                None
+            }
+        }
+    }
+}
+
+fn normalize_bt_mac(raw: &str) -> Result<String, String> {
+    let mac = macaddr::MacAddr6::from_str(raw.trim()).map_err(|err| format!("invalid MAC {raw:?}: {err}"))?;
+    if mac.is_nil() {
+        return Err(format!("nil MAC {raw:?}"));
+    }
+    Ok(mac.to_string().to_uppercase())
 }
 
 pub fn diplay_features() -> AirPlayFeature {
     AirPlayFeature::from_bits_retain(0x615653aee2)
 }
 
-pub fn configure_info(info: &mut InfoMessageResponse, c: &Config) {
+pub fn configure_info(info: &mut InfoMessageResponse, c: &Config, local_bt_mac: Option<&str>) {
     info.features = diplay_features();
     info.keep_alive_low_power = false;
     info.keep_alive_send_stats_as_body = false;
@@ -58,10 +104,12 @@ pub fn configure_info(info: &mut InfoMessageResponse, c: &Config) {
     info.manufacturer = "lycarplay".into();
     info.model = "CatPlay P2L".into();
     info.protocol_version = Some("1.1".into());
-    info.bluetooth_ids = if c.oem_bt_mac.is_empty() {
-        vec![]
-    } else {
+    info.bluetooth_ids = if !c.oem_bt_mac.is_empty() {
         vec![c.oem_bt_mac.to_uppercase()]
+    } else if let Some(mac) = local_bt_mac.filter(|m| !m.is_empty()) {
+        vec![mac.to_uppercase()]
+    } else {
+        vec![]
     };
     info.displays = vec![Display {
         uuid: DISPLAY_UUID.into(),
@@ -175,7 +223,12 @@ impl AirPlayReceiverSink for Receiver {
     }
 
     async fn on_info(&mut self, info: &mut InfoMessageResponse) {
-        configure_info(info, &self.config);
+        let local_bt_mac = if self.config.oem_bt_mac.is_empty() {
+            self.resolve_local_bt_mac().await
+        } else {
+            None
+        };
+        configure_info(info, &self.config, local_bt_mac.as_deref());
         self.monitor
             .emit(json!({"event":"advertised_info", "source":"local_configuration_not_negotiation",
             "display":{"width":WIDTH,"height":HEIGHT,"max_fps":self.config.playback.max_video_fps},
@@ -299,6 +352,81 @@ impl AirPlayReceiverSink for Receiver {
                 self.monitor.error("open iAP2 metadata session", &error);
                 None
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecoveryMode {
+    Take,
+    Borrow,
+}
+
+impl RecoveryMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Take => "take",
+            Self::Borrow => "borrow",
+        }
+    }
+}
+
+pub(crate) async fn recover_main_audio(
+    session: AirPlayReceiverHandleRef,
+    monitor: &Monitor,
+    mode: RecoveryMode,
+    source: &'static str,
+) -> crate::AppResult<AirPlayModeState> {
+    let (acquire_step, release_step, acquire_name, release_name) = match mode {
+        RecoveryMode::Take => ("take_audio", "untake_audio", "TakeMainAudio", "UntakeMainAudio"),
+        RecoveryMode::Borrow => ("borrow_audio", "unborrow_audio", "BorrowMainAudio", "UnborrowMainAudio"),
+    };
+    let acquire = match mode {
+        RecoveryMode::Take => {
+            session
+                .take_audio(
+                    ResourceTransferPriority::UserInitiated,
+                    ResourceConstraint::Anytime,
+                    ResourceConstraint::Anytime,
+                )
+                .await
+        }
+        RecoveryMode::Borrow => {
+            session
+                .borrow_audio(
+                    ResourceTransferPriority::UserInitiated,
+                    ResourceConstraint::Anytime,
+                )
+                .await
+        }
+    };
+    if let Err(error) = acquire {
+        monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
+            json!({"source":source,"mode":mode.as_str(),"step":acquire_step,"ok":false,"error":format!("{error:?}")})
+        });
+        monitor.error(&format!("{acquire_name} MainAudio ({source})"), &error);
+        return Err(format!("{acquire_name} 失败: {error:?}").into());
+    }
+    monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
+        json!({"source":source,"mode":mode.as_str(),"step":acquire_step,"ok":true})
+    });
+    let release = match mode {
+        RecoveryMode::Take => session.untake_audio().await,
+        RecoveryMode::Borrow => session.unborrow_audio().await,
+    };
+    match release {
+        Ok(state) => {
+            monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
+                json!({"source":source,"mode":mode.as_str(),"step":release_step,"ok":true,"main_audio":format!("{:?}", state.main_audio)})
+            });
+            Ok(state)
+        }
+        Err(error) => {
+            monitor.diagnostics().timeline("app->phone", "main_audio.recovery", || {
+                json!({"source":source,"mode":mode.as_str(),"step":release_step,"ok":false,"error":format!("{error:?}")})
+            });
+            monitor.error(&format!("{release_name} MainAudio ({source})"), &error);
+            Err(format!("{release_name} 失败: {error:?}").into())
         }
     }
 }

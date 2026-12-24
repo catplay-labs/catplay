@@ -17,7 +17,7 @@
 <p id="siri-help" class="hint"></p>
 <p>已保存：<strong id="siri-saved">尚未读取</strong> · 当前生效：<strong id="siri-applied">尚未读取</strong></p>
 <details class="spaced"><summary>高级音频参数与 USB / TCP 联调</summary>
-<label>本田蓝牙 MAC（可留空）<input data-path="oem_bt_mac" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" spellcheck="false"></label>
+<label>蓝牙覆盖 MAC（留空自动使用本机蓝牙）<input data-path="oem_bt_mac" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" spellcheck="false"></label>
 <label>通话音频<select data-path="telephony_mode" aria-describedby="telephony-help"><option value="auto">自动（跟随车机）</option><option value="duplex_ch5">CH5 VR 全双工</option><option value="duplex_ch3_ch5">CH3 MEDIA + CH5 MIC</option><option value="duplex_ch4_ch5">CH4 TTS + CH5 MIC</option><option value="downlink_only">CH4 TTS 仅下行</option><option value="muted">静音</option></select></label>
 <p id="telephony-help" class="hint"></p>
 <p>本次通话：<strong id="call-active">尚未读取</strong></p>
@@ -45,7 +45,7 @@
 <details><summary>按键与触控</summary><p class="hint">主程序调试模式：<span id="debug-mode">尚未读取</span>。要记录新事件，请到<a href="/system/diagnostics/">日志诊断</a>开始详细采集。停止后仍可能显示上次采集的数据。</p><h3>最近按键 / HID</h3><pre id="keys">尚未读取</pre><h3>触控</h3><pre id="touch">尚未读取</pre></details>
 <section class="card"><h2>真实硬件测试</h2>
 <p class="hint">请停车并调低音量，连接 CarLife 后每次只运行一项。使用麦克风前请告知车内人员。</p>
-<div class="actions"><button id="duplex" data-hardware data-app disabled>CH4 / CH5 双向测试</button><button id="hud" class="secondary" data-hardware data-app disabled>发送 HUD 测试</button><button id="record" class="secondary" data-hardware data-app disabled>录制 5 秒 CH5 WAV</button></div>
+<div class="actions"><button id="duplex" data-hardware data-app disabled>CH4 / CH5 双向测试</button><button id="hud" class="secondary" data-hardware data-app disabled>发送 HUD 测试</button><button id="record" class="secondary" data-hardware data-app disabled>录制 5 秒 CH5 WAV</button><button id="recover-main-audio" class="secondary" data-hardware data-app disabled>恢复主音频 (Take)</button><button id="borrow-main-audio" class="secondary" data-hardware data-app disabled>借还主音频 (Borrow)</button></div>
 <h3 class="spaced">CH3 媒体与 CH5 收音</h3>
 <p class="hint">请先暂停音乐。测试时请持续对着车机麦克风说话，留意能否听到 3 秒测试音。请保持页面打开，离开页面不会停止测试。</p>
 <div class="actions">

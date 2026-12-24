@@ -69,6 +69,12 @@ pub enum DiagnosticAction {
     TestHud {
         reply: oneshot::Sender<AppResult<Value>>,
     },
+    RecoverMainAudio {
+        reply: oneshot::Sender<AppResult<Value>>,
+    },
+    BorrowMainAudio {
+        reply: oneshot::Sender<AppResult<Value>>,
+    },
 }
 
 #[derive(Debug)]
@@ -703,6 +709,18 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
             let _: EmptyRequest = json_body(request)?;
             let (reply, receiver) = oneshot::channel();
             enqueue(state, DiagnosticAction::TestHud { reply })?;
+            Response::json(200, &action_reply(receiver).await?)
+        }
+        ("POST", "/api/diag/recover_main_audio") => {
+            let _: EmptyRequest = json_body(request)?;
+            let (reply, receiver) = oneshot::channel();
+            enqueue(state, DiagnosticAction::RecoverMainAudio { reply })?;
+            Response::json(200, &action_reply(receiver).await?)
+        }
+        ("POST", "/api/diag/borrow_main_audio") => {
+            let _: EmptyRequest = json_body(request)?;
+            let (reply, receiver) = oneshot::channel();
+            enqueue(state, DiagnosticAction::BorrowMainAudio { reply })?;
             Response::json(200, &action_reply(receiver).await?)
         }
         _ => Err(HttpError::new(404, "route not found")),

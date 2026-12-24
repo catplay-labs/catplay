@@ -318,14 +318,49 @@ async fn openlife_honda_routes_two_contacts_media_and_voice_keys_once() {
         phone.ok();
     }
     assert_eq!(diagnostics.status()["touch"], status["touch"]);
-    for (module, state, expected) in [(3, 0, 2), (3, 1, 1)] {
-        peer.send(id::HU_MODULE_CONTROL, &proto::ModuleControl { module, state }.encode())
-            .await;
-        assert_eq!(phone.report().await, [expected]);
-        phone.ok();
-        assert_eq!(phone.report().await, [0]);
-        phone.ok();
-    }
+    // HU [3, 0] -> Take(MainAudio, UserInitiated, UserInitiated, UserInitiated) with no HID Pause report.
+    peer.send(id::HU_MODULE_CONTROL, &proto::ModuleControl { module: 3, state: 0 }.encode())
+        .await;
+    let Command::ChangeModes(take) = phone.read().await else {
+        panic!("expected ChangeModes(Take) for HU [3, 0]")
+    };
+    assert_eq!(take.resources.len(), 1);
+    assert_eq!(take.resources[0].resource_id, catplay_carplay::modes::ResourceID::MainAudio);
+    assert_eq!(
+        take.resources[0].transfer_type,
+        catplay_carplay::modes::ResourceTransferType::Take
+    );
+    assert_eq!(
+        take.resources[0].transfer_priority,
+        Some(catplay_carplay::modes::ResourceTransferPriority::UserInitiated)
+    );
+    assert_eq!(
+        take.resources[0].take_constraint,
+        Some(catplay_carplay::modes::ResourceConstraint::UserInitiated)
+    );
+    assert_eq!(
+        take.resources[0].borrow_constraint,
+        Some(catplay_carplay::modes::ResourceConstraint::UserInitiated)
+    );
+    phone.ok();
+
+    // HU [3, 1] -> Untake(MainAudio) followed immediately by HID Play down/up once.
+    peer.send(id::HU_MODULE_CONTROL, &proto::ModuleControl { module: 3, state: 1 }.encode())
+        .await;
+    let Command::ChangeModes(untake) = phone.read().await else {
+        panic!("expected ChangeModes(Untake) for HU [3, 1]")
+    };
+    assert_eq!(untake.resources.len(), 1);
+    assert_eq!(untake.resources[0].resource_id, catplay_carplay::modes::ResourceID::MainAudio);
+    assert_eq!(
+        untake.resources[0].transfer_type,
+        catplay_carplay::modes::ResourceTransferType::Untake
+    );
+    phone.ok();
+    assert_eq!(phone.report().await, [1]);
+    phone.ok();
+    assert_eq!(phone.report().await, [0]);
+    phone.ok();
     for _ in 0..2 {
         peer.send(id::HU_MODULE_CONTROL, &proto::ModuleControl { module: 4, state: 1 }.encode())
             .await;

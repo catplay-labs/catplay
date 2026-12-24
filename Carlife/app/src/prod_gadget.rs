@@ -151,7 +151,11 @@ pub async fn run(
             let config = config.clone();
             let monitor = monitor.clone();
             let link = link.clone();
-            move || Receiver::new(monitor.clone(), mfi.clone(), config.clone(), link.control())
+            let bt_adapter = wireless.hci.clone();
+            move || {
+                Receiver::new(monitor.clone(), mfi.clone(), config.clone(), link.control())
+                    .with_bt_adapter(bt_adapter.clone())
+            }
         },
     );
     receiver.child_mut().set_bluetooth_file_transfer(false);
