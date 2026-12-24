@@ -639,6 +639,14 @@ impl CarManager {
         Ok(phone)
     }
 
+    pub(crate) fn can_auto_recover_main_audio(&self, phone: u64) -> bool {
+        let state = self.arbiter().voice();
+        state.phone == Some(phone)
+            && !state.phone_call
+            && !state.calls.blocks()
+            && state.mode.mode == SpeechMode::None
+    }
+
     pub(crate) fn open_speech(&self, phone: u64, id: u64, format: PcmFormat) {
         let mut state = self.arbiter().voice();
         if state.phone != Some(phone) {

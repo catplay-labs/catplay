@@ -196,13 +196,6 @@ impl link::Input for Host {
         self.link.route_input(&self.shared, event);
         Box::pin(std::future::ready(Ok(())))
     }
-    fn music_source(&self, active: bool) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + '_>> {
-        self.link
-            .timeline("HU->app", "music.source", || json!({"active": active}));
-        self.link
-            .route_input(&self.shared, crate::proxy_rpc::car_to_iphone::Event::MusicSource { active });
-        Box::pin(std::future::ready(Ok(())))
-    }
     fn press(&self, command: Command) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + '_>> {
         if command == Command::KeyFrame {
             self.link.request_idr(&self.shared);

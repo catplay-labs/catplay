@@ -18,6 +18,7 @@
 <p>已保存：<strong id="siri-saved">尚未读取</strong> · 当前生效：<strong id="siri-applied">尚未读取</strong></p>
 <details class="spaced"><summary>高级音频参数与 USB / TCP 联调</summary>
 <label>蓝牙覆盖 MAC（留空自动使用本机蓝牙）<input data-path="oem_bt_mac" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" spellcheck="false"></label>
+<p class="hint">警告：使用原车蓝牙 HFP 通话时，请留空，不要填入车机原车蓝牙 MAC。</p>
 <label>通话音频<select data-path="telephony_mode" aria-describedby="telephony-help"><option value="auto">自动（跟随车机）</option><option value="duplex_ch5">CH5 VR 全双工</option><option value="duplex_ch3_ch5">CH3 MEDIA + CH5 MIC</option><option value="duplex_ch4_ch5">CH4 TTS + CH5 MIC</option><option value="downlink_only">CH4 TTS 仅下行</option><option value="muted">静音</option></select></label>
 <p id="telephony-help" class="hint"></p>
 <p>本次通话：<strong id="call-active">尚未读取</strong></p>

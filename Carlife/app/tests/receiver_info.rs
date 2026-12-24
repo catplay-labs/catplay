@@ -251,7 +251,7 @@ fn car_with_receiver(diagnostics: Arc<Diagnostics>, session: Arc<MockSession>) -
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn phone_hangup_waits_100ms_and_borrows_once_without_take_or_play() {
+async fn phone_hangup_immediately_borrows_once_when_speech_is_idle() {
     use catplay_carplay::modes::{ResourceID, ResourceTransferType};
     let diagnostics = Diagnostics::new();
     diagnostics.set_debug(true);
@@ -268,10 +268,20 @@ async fn phone_hangup_waits_100ms_and_borrows_once_without_take_or_play() {
     ] {
         receiver.on_modes(&state).await;
     }
-    tokio::time::sleep(Duration::from_millis(140)).await;
+    tokio::task::yield_now().await;
     assert!(session.take_calls().is_empty());
 
-    // 2. Real hangup (true -> false) waits ~100ms non-blockingly, then sends Borrow(UserInitiated, Anytime) -> Unborrow once.
+    // 2. Real hangup (true -> false) with speech active is skipped so Siri is never interrupted.
+    receiver
+        .on_modes(&mode_state(EntityEnum::Controller, EntityEnum::Controller, SpeechMode::Speaking))
+        .await;
+    receiver
+        .on_modes(&mode_state(EntityEnum::None, EntityEnum::Controller, SpeechMode::Speaking))
+        .await;
+    tokio::task::yield_now().await;
+    assert!(session.take_calls().is_empty(), "hangup with active speech must skip Borrow");
+
+    // 3. Real hangup (true -> false) with speech idle triggers Borrow(UserInitiated, Anytime) -> Unborrow immediately.
     receiver
         .on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None))
         .await;
@@ -280,23 +290,21 @@ async fn phone_hangup_waits_100ms_and_borrows_once_without_take_or_play() {
         receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None)),
     )
     .await
-    .expect("on_modes must not block for 100ms hangup delay");
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    assert!(session.take_calls().is_empty(), "must wait 100ms before Borrow");
+    .expect("on_modes must not block");
 
-    tokio::time::timeout(Duration::from_millis(300), async {
+    tokio::time::timeout(Duration::from_secs(1), async {
         while session.take_calls().len() < 2 {
             session.notify.notified().await;
         }
     })
     .await
-    .expect("borrow_audio and unborrow_audio completed after 100ms");
+    .expect("borrow_audio and unborrow_audio completed immediately");
 
     // Repeated idle after hangup does not re-trigger.
     receiver
         .on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None))
         .await;
-    tokio::time::sleep(Duration::from_millis(140)).await;
+    tokio::task::yield_now().await;
 
     let calls = session.take_calls();
     assert_eq!(calls.len(), 2);
@@ -308,9 +316,14 @@ async fn phone_hangup_waits_100ms_and_borrows_once_without_take_or_play() {
     assert_eq!(calls[1].transfer_type, ResourceTransferType::Unborrow);
     assert!(session.hid_reports().is_empty(), "hangup Borrow must not send HID Play");
 
-    // Timeline distinguishes auto hangup source and borrow/unborrow steps.
+    // Timeline distinguishes skipped and auto hangup borrow/unborrow steps.
     let tl = diagnostics.timeline_snapshot()["events"].clone();
     let events = tl.as_array().unwrap();
+    assert!(events.iter().any(|e| {
+        e["event"] == "main_audio.recovery"
+            && e["fields"]["source"] == "hangup"
+            && e["fields"]["step"] == "skipped"
+    }));
     assert!(events.iter().any(|e| {
         e["event"] == "main_audio.recovery"
             && e["fields"]["source"] == "hangup"
@@ -323,100 +336,6 @@ async fn phone_hangup_waits_100ms_and_borrows_once_without_take_or_play() {
             && e["fields"]["step"] == "unborrow_audio"
             && e["fields"]["ok"] == true
     }));
-    drop(link);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn new_call_or_disconnect_during_hangup_delay_cancels_auto_borrow() {
-    let diagnostics = Diagnostics::new();
-    diagnostics.set_debug(true);
-    let session = MockSession::new(0);
-    let (link, mut receiver) = car_with_receiver(diagnostics.clone(), session.clone());
-    receiver.on_initial_setup().await.unwrap();
-    receiver.on_record().await.unwrap();
-
-    // New call starts within 100ms after hangup -> old auto-borrow cancelled.
-    receiver
-        .on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None))
-        .await;
-    receiver
-        .on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None))
-        .await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    receiver
-        .on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None))
-        .await;
-    tokio::time::sleep(Duration::from_millis(160)).await;
-    assert!(session.take_calls().is_empty(), "new call must cancel pending hangup Borrow");
-
-    // Disconnect within 100ms after hangup -> old auto-borrow cancelled.
-    receiver
-        .on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None))
-        .await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    link.release_phone(1);
-    tokio::time::sleep(Duration::from_millis(160)).await;
-    assert!(session.take_calls().is_empty(), "disconnect must cancel pending hangup Borrow");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn new_call_after_borrow_issued_still_unborrows_and_finished_task_never_logs_cancelled() {
-    use catplay_carplay::modes::ResourceTransferType;
-    let diagnostics = Diagnostics::new();
-    diagnostics.set_debug(true);
-    let session = MockSession::new(0);
-    let (link, mut receiver) = car_with_receiver(diagnostics.clone(), session.clone());
-    receiver.on_initial_setup().await.unwrap();
-    receiver.on_record().await.unwrap();
-
-    // Hold gate while 100ms elapses and borrow_audio enters flight.
-    let guard = session.gate.lock().await;
-    receiver
-        .on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None))
-        .await;
-    receiver
-        .on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None))
-        .await;
-    tokio::time::sleep(Duration::from_millis(130)).await;
-    // New call arrives while borrow_audio is in flight -> must NOT abort paired unborrow_audio.
-    receiver
-        .on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None))
-        .await;
-    drop(guard);
-
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while session.take_calls().len() < 2 {
-            session.notify.notified().await;
-        }
-    })
-    .await
-    .expect("in-flight borrow must complete its paired unborrow");
-    let calls = session.take_calls();
-    assert_eq!(calls[0].transfer_type, ResourceTransferType::Borrow);
-    assert_eq!(calls[1].transfer_type, ResourceTransferType::Unborrow);
-
-    // Wait for handle to finish, then start another call -> must NOT log bogus cancelled.
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    receiver
-        .on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None))
-        .await;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while session.take_calls().len() < 4 {
-            session.notify.notified().await;
-        }
-    })
-    .await
-    .expect("second hangup borrow/unborrow completed");
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    receiver
-        .on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None))
-        .await;
-    let tl = diagnostics.timeline_snapshot()["events"].clone();
-    let events = tl.as_array().unwrap();
-    assert!(
-        !events.iter().any(|e| e["event"] == "main_audio.recovery" && e["fields"]["step"] == "cancelled"),
-        "finished or in-flight task must not log cancelled: {events:?}"
-    );
     drop(link);
 }
 

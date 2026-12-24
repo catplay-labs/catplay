@@ -506,7 +506,7 @@ impl CarManager {
         let session = self
             .phone_session(phone)
             .ok_or_else(|| "当前未连接 CarPlay 会话，无法恢复主音频".to_string())?;
-        let rx = self.start_main_audio_recovery(phone, session, monitor, mode, "manual", Duration::ZERO)?;
+        let rx = self.start_main_audio_recovery(phone, session, monitor, mode, "manual")?;
         rx.await
             .map_err(|_| "CarPlay 会话已断开，主音频恢复被中断".to_string())?
     }

@@ -672,11 +672,6 @@ async fn phone_hangup_restores_idle_vr_and_phone_switch_resets_without_hangup() 
 
     h.link.phone_call_mode(1, false);
     h.drive();
-    assert_eq!(
-        h.peer.expect(id::MODULE_STATUS).await.body,
-        openlife_md::proto::module_status(4, 0)
-    );
-    h.peer.expect(id::VR_AUDIO_INTERRUPT).await;
     assert!(
         tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::MODULE_STATUS))
             .await
@@ -705,11 +700,11 @@ async fn phone_hangup_restores_idle_vr_and_phone_switch_resets_without_hangup() 
     h.drive();
     h.link.phone_call_mode(2, false);
     h.drive();
-    assert_eq!(
-        h.peer.expect(id::MODULE_STATUS).await.body,
-        openlife_md::proto::module_status(4, 0)
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::MODULE_STATUS))
+            .await
+            .is_err()
     );
-    h.peer.expect(id::VR_AUDIO_INTERRUPT).await;
 }
 
 #[tokio::test]
@@ -750,11 +745,11 @@ async fn carlife_call_drains_before_hangup_vr_recovery() {
         h.peer.expect(id::MODULE_STATUS).await.body,
         openlife_md::proto::module_status(2, 0)
     );
-    assert_eq!(
-        h.peer.expect(id::MODULE_STATUS).await.body,
-        openlife_md::proto::module_status(4, 0)
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::MODULE_STATUS))
+            .await
+            .is_err()
     );
-    h.peer.expect(id::VR_AUDIO_INTERRUPT).await;
     h.call_done().await;
 }
 
@@ -777,9 +772,9 @@ async fn hu_reconnect_preserves_active_phone_call_for_hangup_vr_recovery() {
 
     h.link.phone_call_mode(1, false);
     h.drive();
-    assert_eq!(
-        h.peer.expect(id::MODULE_STATUS).await.body,
-        openlife_md::proto::module_status(4, 0)
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), h.peer.expect(id::MODULE_STATUS))
+            .await
+            .is_err()
     );
-    h.peer.expect(id::VR_AUDIO_INTERRUPT).await;
 }

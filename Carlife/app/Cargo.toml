@@ -13,11 +13,11 @@ ab_glyph = "0.2.32"
 dbus = { version = "0.9.9", optional = true, features = ["vendored"] }
 libusb1-sys = { version = "0.7.0", optional = true, features = ["vendored"] }
 
-openlife-md = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "eb727b707441ea6304b78857ab6ed8d2ab9b2e35", default-features = false }
-openlife-profiles = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "eb727b707441ea6304b78857ab6ed8d2ab9b2e35" }
-openlife-usb = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "eb727b707441ea6304b78857ab6ed8d2ab9b2e35", default-features = false, features = ["accessory"] }
-openlife-tcp = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "eb727b707441ea6304b78857ab6ed8d2ab9b2e35" }
-openlife-trace = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "eb727b707441ea6304b78857ab6ed8d2ab9b2e35" }
+openlife-md = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "bc2f692c34725abe16391e723a5025be5e35b204", default-features = false }
+openlife-profiles = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "bc2f692c34725abe16391e723a5025be5e35b204" }
+openlife-usb = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "bc2f692c34725abe16391e723a5025be5e35b204", default-features = false, features = ["accessory"] }
+openlife-tcp = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "bc2f692c34725abe16391e723a5025be5e35b204" }
+openlife-trace = { git = "https://github.com/kuailezhiyuan/openlife-rs", rev = "bc2f692c34725abe16391e723a5025be5e35b204" }
 lycarplay_carlife_audio = { path = "../carlife-audio" }
 lycarplay_config = { path = "../device-config" }
 lycarplay_web = { path = "../device-web" }
