@@ -223,16 +223,15 @@ int iphone_hid_setup(struct iphone_hid *hid, const struct usb_ctrlrequest *ctrl)
                 goto out;
             }
             if (!hid->reports.output[id]) {
-                /* MIB3 uses an undeclared Output report (ID 0) for its whole
-                 * iAP2-over-HID exchange: the 8-byte link-init, then larger
-                 * frames (SYN/role negotiation). Accept any ID-0 report that
-                 * fits the control buffer, the way the iAP2-HID layer
-                 * tolerates MBUX's violations. */
-                if (id != 0 || !len || len > hid->max_output_len) {
+                /* MIB3 uses undeclared Output report ID 0; Ford SYNC sends an
+                 * undeclared output report ID 2 (10 bytes) during bring-up.
+                 * The iAP2-HID layer tolerates the descriptor mismatch, so accept
+                 * any undeclared report that fits the control buffer. */
+                if (!len || len > hid->max_output_len) {
                     pr_info("iPhone: rejecting invalid HID report");
                     goto out;
                 }
-                pr_info("iPhone: accepting undeclared output report id=0 len=%u (MIB3)", len);
+                pr_info("iPhone: accepting undeclared output report id=%u len=%u", id, len);
             } else if (len > hid->max_output_len) {
                 /* The MBUX length tolerance below must stay within the
                  * control buffer. */
