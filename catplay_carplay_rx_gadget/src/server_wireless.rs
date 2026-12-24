@@ -8,6 +8,7 @@ use catplay_carplay::carplay_rx::{
     AirPlayReceiverHandleRef, AirPlayReceiverProfile, AirPlayReceiverSink,
     sink::{AirPlayServer, AirPlayServerShared},
 };
+use catplay_carplay::phone_priority::{ordered_candidates, phone_priority, remember_phone_priority};
 use catplay_hap::HomekitStorageRef;
 use catplay_iap2_bt::{BluetoothError, BluetoothManager};
 use catplay_iap2_usb::{GadgetError, NcmHelper};
@@ -198,6 +199,9 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
 
     fn sync_bt_last_connect(&mut self) {
         let last_connect = self.get_bt_last_connect();
+        if let Some(peer) = last_connect {
+            remember_phone_priority(peer);
+        }
         if let Some(file) = self.bt_last_connect_cache_file.as_ref() {
             let Some(last_connect) = last_connect else {
                 return;
@@ -448,7 +452,8 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                     .map_err(|err| LocalError::Bonjour(err.into()))?;
                 self.server.replace(server);
 
-                if let Some(last_bt_peer) = self.last_bt_peer {
+                let last_bt_peer = phone_priority().first().copied().or(self.last_bt_peer);
+                if let Some(last_bt_peer) = last_bt_peer {
                     return LocalState::StartingLastConnect {
                         hci: self.hci.clone(),
                         mac: *mac,
@@ -466,7 +471,9 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 if self.last_bt_peer_task.is_none() {
                     let hci = hci.clone();
                     let peer_mac = *peer_mac;
+                    let candidates = ordered_candidates(phone_priority(), [Some(peer_mac), self.last_bt_peer]);
                     let task = spawn(async move {
+                        const PER_PHONE_TIMEOUT: Duration = Duration::from_secs(5);
                         const INVITE_DEADLINE: Duration = Duration::from_millis(60000);
                         const INVITE_RETRY: Duration = Duration::from_millis(100);
                         // After the first minute, keep paging at a lower duty cycle so a phone that
@@ -477,29 +484,56 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                         let invite_deadline = Instant::now() + INVITE_DEADLINE;
                         let mut last_err = None;
                         let mut slow = false;
+                        let mut index = 0usize;
+                        let mut phone_deadline = Instant::now() + PER_PHONE_TIMEOUT;
 
                         loop {
-                            match BluetoothManager::invite_iphone(&hci, &peer_mac).await {
-                                Ok(_) => {
-                                    info!("Successful reconnect to iPhone peer {peer_mac}");
+                            let candidate = candidates[index];
+                            let invite = BluetoothManager::invite_iphone(&hci, &candidate);
+                            let invite = if candidates.len() > 1 {
+                                match tokio::time::timeout(PER_PHONE_TIMEOUT, invite).await {
+                                    Ok(result) => Some(result),
+                                    Err(_) => {
+                                        debug!("Timed out inviting iPhone peer {candidate}");
+                                        None
+                                    }
+                                }
+                            } else {
+                                Some(invite.await)
+                            };
+                            match invite {
+                                Some(Ok(())) => {
+                                    info!("Successful reconnect to iPhone peer {candidate}");
                                     return;
                                 }
-                                Err(err) => {
+                                Some(Err(err)) => {
                                     last_err.replace(err);
                                 }
+                                None => {}
                             }
 
-                            let remaining = invite_deadline.saturating_duration_since(Instant::now());
+                            let now = Instant::now();
+                            if now >= phone_deadline && candidates.len() > 1 {
+                                index = (index + 1) % candidates.len();
+                                phone_deadline = now + PER_PHONE_TIMEOUT;
+                                info!("Trying next priority iPhone peer {}", candidates[index]);
+                            }
+
+                            let remaining = invite_deadline.saturating_duration_since(now);
                             if remaining.is_zero() {
                                 if !slow {
                                     slow = true;
                                     if let Some(err) = last_err.as_ref() {
                                         warn!(
-                                            "Failed to reconnect to iPhone peer {peer_mac} before invite deadline: {err:?}; retrying every {INVITE_RETRY_SLOW:?}"
+                                            "Failed to reconnect to iPhone peer {candidate} before invite deadline: {err:?}; retrying every {INVITE_RETRY_SLOW:?}"
                                         );
                                     }
                                 }
                                 sleep(INVITE_RETRY_SLOW).await;
+                                if candidates.len() > 1 {
+                                    index = (index + 1) % candidates.len();
+                                    phone_deadline = Instant::now() + PER_PHONE_TIMEOUT;
+                                }
                                 continue;
                             }
 
