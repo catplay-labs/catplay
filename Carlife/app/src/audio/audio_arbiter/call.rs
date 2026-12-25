@@ -47,11 +47,11 @@ impl Voice {
             let mode = link.call_mode();
             let mut handoff = false;
             if mode != Some(CallMode::Muted) {
-                handoff = self.owner != 0 || self.assistant != Phase::Waiting || self.external_recording || self.duplex.active;
+                handoff = self.owner != 0 || self.speech.assistant != Phase::Waiting || self.mic.external_recording || self.duplex.active;
                 // MD retires the previous feeds itself. Only forget our buffered
                 // samples here. In particular, don't enqueue a second STOP.
                 self.cancel(link);
-                self.listen_epoch += 1;
+                self.speech.listen_epoch += 1;
                 if let Some((role, writer)) = self.prompt_writer.take() {
                     link.prompt_interrupted("call");
                     link.audio(role)
@@ -59,7 +59,7 @@ impl Voice {
                         .fetch_add(writer.stats().buffered_samples as u64, Ordering::Relaxed);
                 }
                 self.owner = 0;
-                self.diagnostic = false;
+                self.mic.diagnostic = false;
                 let mut media = link.arbiter().media();
                 handoff |= media.playing.is_some();
                 media.discard(link);
@@ -138,11 +138,11 @@ impl Voice {
                 turn.microphone = microphone;
                 turn.stage = Stage::Starting;
                 if !turn.muted() {
-                    self.assistant = Phase::Waiting;
-                    self.ch4_finished = false;
-                    self.recording = false;
-                    self.external_recording = false;
-                    self.closing_mic = false;
+                    self.speech.assistant = Phase::Waiting;
+                    self.speech.ch4_finished = false;
+                    self.mic.recording = false;
+                    self.mic.external_recording = false;
+                    self.mic.closing_mic = false;
                     self.duplex.active = false;
                     self.duplex.open = false;
                 }

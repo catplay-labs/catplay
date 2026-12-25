@@ -242,10 +242,10 @@ impl CarManager {
             || state.blocks_voice()
             || state.calls.busy()
             || state.wants_mic()
-            || state.microphone_active
+            || state.mic.microphone_active
             || state.prompt_active
-            || state.external_recording
-            || state.closing_mic
+            || state.mic.external_recording
+            || state.mic.closing_mic
             || (media.playing.is_some() && !media.paused)
         {
             Some("音频正在使用，请暂停播放后重试")
@@ -313,7 +313,7 @@ impl CarManager {
 impl Voice {
     pub(super) fn drive_probe(&mut self, link: &CarManager) -> AppResult<()> {
         let probe = self.probe.as_mut().expect("active probe");
-        if self.calls.busy() || self.requests != 0 || self.phase != Phase::Waiting || self.duplex.busy() {
+        if self.calls.busy() || self.mic.requests != 0 || self.speech.phase != Phase::Waiting || self.duplex.busy() {
             probe.interrupt("真实音频已抢占测试");
         }
         if probe.drive(link)? {

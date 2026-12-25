@@ -132,18 +132,18 @@ impl Duplex {
 
 impl Voice {
     pub(super) fn duplex_target(&self, link: &CarManager) -> bool {
-        self.active_assistant_mode(link) == AssistantMode::VrFullDuplex && (self.listening() || self.duplex.playing())
+        self.active_assistant_mode(link) == AssistantMode::VrFullDuplex && (self.speech.listening() || self.duplex.playing())
     }
 
     pub(super) fn drive_duplex(&mut self, link: &CarManager) -> AppResult<()> {
         self.end_prompt(link, "assistant_duplex");
-        let mic = self.listening();
+        let mic = self.speech.listening();
         if !self.duplex.active {
             self.start_assistant(link, mic)?;
             self.duplex.active = true;
-        } else if mic != self.recording {
+        } else if mic != self.mic.recording {
             link.send_command(HostCommand::Assistant(AssistantCommand::Microphone(mic)))?;
-            self.recording = mic;
+            self.mic.recording = mic;
             if !mic {
                 link.microphone().clear();
             }

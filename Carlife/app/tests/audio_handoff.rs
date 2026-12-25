@@ -13,7 +13,7 @@ async fn stopped_call_waits_for_release_even_after_microphone_goes_inactive() {
     let mut peer = crate::proxy_rpc::car_manager::peer::Peer::connect(&link).await;
     link.record_phone(1);
     // Simulate an admitted End, with OpenLife still completing the turn.
-    link.arbiter().voice().releasing = true;
+    link.arbiter().voice().mic.releasing = true;
     link.audio_state(false, false);
     let format = AudioStreamBasicDescription::fill_pcm(16000, 16, 16, 1, false);
     let mut player = Player::new(link.clone(), 1, 9, Role::Telephony, format, Monitor::new(Diagnostics::new()));

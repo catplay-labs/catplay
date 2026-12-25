@@ -278,10 +278,10 @@ async fn auto_channel_freezes_ch4_turn_when_honda_identifies_mid_turn() {
     let init = h.peer.expect(id::NAVI_TTS_INIT).await;
     assert!(!init.body.is_empty());
     h.peer.expect(id::NAVI_TTS_DATA).await;
-    assert!(h.link.arbiter().voice().ch4_finished);
+    assert!(h.link.arbiter().voice().speech.ch4_finished);
     siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
     tokio::time::timeout(Duration::from_secs(1), async {
-        while h.link.arbiter().voice().turn_mode.is_some() {
+        while h.link.arbiter().voice().speech.turn_mode.is_some() {
             h.link.arbiter().changed().await;
         }
     })
@@ -308,7 +308,7 @@ async fn auto_channel_freezes_ch5_turn_when_channel_switches_to_generic_mid_turn
     h.drive();
     h.expect_vr_release().await;
     tokio::time::timeout(Duration::from_secs(1), async {
-        while h.link.arbiter().voice().turn_mode.is_some() {
+        while h.link.arbiter().voice().speech.turn_mode.is_some() {
             h.link.arbiter().changed().await;
         }
     })
@@ -335,13 +335,13 @@ async fn honda_siri_keeps_its_turn_when_the_same_channel_is_reported_again() {
         .send(id::HU_STATISTIC_INFO, b"\x22\x0820772104")
         .await;
     h.peer.expect(id::MD_AUTHEN_RESULT).await;
-    assert_eq!(h.link.arbiter().voice().assistant, Phase::Listen);
+    assert_eq!(h.link.arbiter().voice().speech.assistant, Phase::Listen);
     h.reply().await;
     h.mode(SpeechMode::None);
     h.drive();
     h.expect_vr_release().await;
     h.listen(5).await;
-    assert_eq!(h.link.arbiter().voice().assistant, Phase::Listen);
+    assert_eq!(h.link.arbiter().voice().speech.assistant, Phase::Listen);
     h.reply().await;
 }
 // Field trace 7: no HU wake command, an 80 ms first stream, then MainAudio
@@ -428,7 +428,7 @@ async fn ch4_reply_reopens_after_empty_first_segment_but_not_after_cancellation(
         // The empty first segment has no TTS END on the wire. Run the
         // arbiter again on the turn-release callback, as the session does.
         tokio::time::timeout(Duration::from_secs(1), async {
-            while h.link.arbiter().voice().ending_assistant {
+            while h.link.arbiter().voice().speech.ending_assistant {
                 h.link.arbiter().changed().await;
                 h.drive();
             }
@@ -578,7 +578,7 @@ async fn reconnect_retires_siri_during_listen_and_reply() {
         hu.drive();
         assert!(!hu.link.recording());
         assert!(!hu.link.speech_microphone(5, Some(&mut [0; 160])));
-        assert!(hu.link.arbiter().voice().stream.is_none());
+        assert!(hu.link.arbiter().voice().speech.stream.is_none());
     }
 }
 
@@ -684,7 +684,7 @@ async fn auto_siri_uses_ch4_on_generic_and_ch5_on_honda() {
         h.drive();
         h.peer.expect(id::MIC_RECORD_END).await;
         assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
-        assert_eq!(h.link.arbiter().voice().assistant, Phase::Reply);
+        assert_eq!(h.link.arbiter().voice().speech.assistant, Phase::Reply);
         assert!(
             tokio::time::timeout(Duration::from_millis(40), h.peer.next())
                 .await

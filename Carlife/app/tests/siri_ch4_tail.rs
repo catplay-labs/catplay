@@ -221,7 +221,7 @@ async fn disconnect_forgets_pending_ch4_audio_and_deadline() {
     h.link.push_speech(5, &[133; 320]);
     h.drive();
     assert!(!h.link.owns_voice(SIRI));
-    assert!(h.link.arbiter().voice().ch4_tail_deadline.is_none());
+    assert!(h.link.arbiter().voice().speech.ch4_tail_deadline.is_none());
     assert_eq!(h.link.audio(Role::Speech).dropped.load(Ordering::Relaxed), 640);
 }
 
@@ -264,7 +264,7 @@ async fn finish_hands_off_before_md_closes_the_prompt() {
     h.drive();
     h.mode(SpeechMode::None);
     assert!(!h.link.owns_voice(SIRI));
-    assert!(!h.link.arbiter().voice().ending_assistant);
+    assert!(!h.link.arbiter().voice().speech.ending_assistant);
     // No further host drive is needed to close the prompt.
     next_tts(&mut h, id::NAVI_TTS_END).await;
     wait_for_release(&h).await;
@@ -279,7 +279,7 @@ async fn finish_hands_off_before_md_closes_the_prompt() {
 
 async fn wait_for_release(h: &Hu) {
     tokio::time::timeout(Duration::from_millis(400), async {
-        while h.link.arbiter().voice().assistant_releases == 0 {
+        while h.link.arbiter().voice().speech.assistant_releases == 0 {
             h.link.arbiter().changed().await;
         }
     })
@@ -355,7 +355,7 @@ async fn changing_phone_cancels_md_tail_without_waiting_for_idle() {
     h.drive();
     wait_for_release(&h).await;
     next_tts(&mut h, id::NAVI_TTS_END).await;
-    assert!(!h.link.arbiter().voice().ending_assistant);
+    assert!(!h.link.arbiter().voice().speech.ending_assistant);
 }
 
 #[tokio::test]
@@ -376,7 +376,7 @@ async fn ch4_reuses_the_open_prompt_then_listening_interrupts_it() {
     h.link.open_speech(1, 7, PcmFormat::MICROPHONE);
     h.mode(Listen);
     h.drive();
-    assert!(!h.link.arbiter().voice().ending_assistant);
+    assert!(!h.link.arbiter().voice().speech.ending_assistant);
     h.link.speech_microphone(7, Some(&mut [0; 160]));
     h.drive();
     tokio::time::timeout(Duration::from_millis(450), async {
@@ -385,7 +385,7 @@ async fn ch4_reuses_the_open_prompt_then_listening_interrupts_it() {
     })
     .await
     .unwrap();
-    assert_eq!(h.link.arbiter().voice().assistant_releases, 0);
+    assert_eq!(h.link.arbiter().voice().speech.assistant_releases, 0);
 }
 
 #[tokio::test]
@@ -433,7 +433,7 @@ async fn finish_before_first_write_does_not_drop_the_next_spoken_segment() {
     h.link.push_speech(5, &[31; 320]);
     h.link.stop_speech(5, true);
     h.drive();
-    assert!(h.link.arbiter().voice().ch4_finished);
+    assert!(h.link.arbiter().voice().speech.ch4_finished);
     assert!(!h.link.arbiter().voice().prompt_active);
     h.mode(SpeechMode::None);
     h.link.open_speech(1, 6, PcmFormat::MICROPHONE);
@@ -454,13 +454,13 @@ async fn shutdown_after_empty_finish_waits_for_mic_release() {
     h.mode(Speaking);
     h.link.stop_speech(5, true);
     h.drive();
-    assert!(h.link.arbiter().voice().ch4_finished);
+    assert!(h.link.arbiter().voice().speech.ch4_finished);
     tokio::time::timeout(Duration::from_secs(1), h.link.release_recorder())
         .await
         .unwrap()
         .unwrap();
     assert!(!h.link.microphone_active());
-    assert_eq!(h.link.arbiter().voice().assistant_releases, 1);
+    assert_eq!(h.link.arbiter().voice().speech.assistant_releases, 1);
     h.peer.expect(id::MIC_RECORD_END).await;
     assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
     tokio::time::timeout(Duration::from_millis(100), h.link.release_recorder())

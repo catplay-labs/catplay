@@ -29,8 +29,8 @@ async fn audio(h: &mut Hu, expected: u32) -> openlife_md::Message {
 
 async fn released(h: &mut Hu) {
     assert_eq!(h.peer.expect(id::MODULE_STATUS).await.body, openlife_md::proto::module_status(4, 0));
-    assert!(!h.link.arbiter().voice().releasing);
-    assert!(!h.link.arbiter().voice().ending_assistant);
+    assert!(!h.link.arbiter().voice().mic.releasing);
+    assert!(!h.link.arbiter().voice().speech.ending_assistant);
 }
 
 async fn vr_call_init(h: &mut Hu) {
@@ -277,7 +277,7 @@ async fn reconnect_retires_live_siri_capture_and_ch5_output() {
     h.drive();
     assert!(!h.link.recording());
     assert!(!h.link.speech_microphone(2, Some(&mut [0; 160])));
-    assert!(h.link.arbiter().voice().stream.is_none());
+    assert!(h.link.arbiter().voice().speech.stream.is_none());
 }
 
 #[tokio::test]
@@ -623,8 +623,8 @@ async fn cancelling_before_duplex_reply_admission_does_not_wait_for_idle() {
     h.mode(SpeechMode::None);
     tokio::task::yield_now().await;
     h.drive();
-    assert!(!h.link.arbiter().voice().releasing);
-    assert!(!h.link.arbiter().voice().ending_assistant);
+    assert!(!h.link.arbiter().voice().mic.releasing);
+    assert!(!h.link.arbiter().voice().speech.ending_assistant);
     arm_siri(&h, 6);
     h.drive();
     audio(&mut h, id::MIC_RECOG_START).await;
@@ -653,7 +653,7 @@ async fn cancelling_between_start_and_reply_releases_a_silent_assistant() {
             h.drive();
             {
                 let state = h.link.arbiter().voice();
-                if !state.ending_assistant && !state.duplex.active {
+                if !state.speech.ending_assistant && !state.duplex.active {
                     break;
                 }
             }
