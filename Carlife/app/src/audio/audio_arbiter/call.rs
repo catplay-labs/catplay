@@ -158,9 +158,6 @@ impl Calls {
     pub(super) fn busy(&self) -> bool {
         !self.turns.is_empty()
     }
-    pub(super) fn pending_start(&self) -> bool {
-        self.turns.front().is_some_and(|t| t.stage == Stage::Pending)
-    }
     pub(super) fn blocks(&self) -> bool {
         self.turns.iter().any(|t| !t.muted())
     }

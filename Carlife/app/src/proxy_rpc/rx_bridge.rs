@@ -21,7 +21,7 @@ use super::tx_adapter::{Control, TxAdapter, TxAdapterOp};
 use crate::{
     DISPLAY_UUID, HEIGHT, WIDTH,
     audio::{Role, audio_proxy::format_json},
-    config::{Config, PlaybackConfig},
+    config::{Config, MainAudioRecoveryAction, PlaybackConfig},
     monitor::Monitor,
 };
 
@@ -356,33 +356,18 @@ impl AirPlayReceiverSink for Receiver {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RecoveryMode {
-    Take,
-    Borrow,
-}
-
-impl RecoveryMode {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Take => "take",
-            Self::Borrow => "borrow",
-        }
-    }
-}
-
 pub(crate) async fn recover_main_audio(
     session: AirPlayReceiverHandleRef,
     monitor: &Monitor,
-    mode: RecoveryMode,
+    mode: MainAudioRecoveryAction,
     source: &'static str,
 ) -> crate::AppResult<AirPlayModeState> {
     let (acquire_step, release_step, acquire_name, release_name) = match mode {
-        RecoveryMode::Take => ("take_audio", "untake_audio", "TakeMainAudio", "UntakeMainAudio"),
-        RecoveryMode::Borrow => ("borrow_audio", "unborrow_audio", "BorrowMainAudio", "UnborrowMainAudio"),
+        MainAudioRecoveryAction::Take => ("take_audio", "untake_audio", "TakeMainAudio", "UntakeMainAudio"),
+        MainAudioRecoveryAction::Borrow => ("borrow_audio", "unborrow_audio", "BorrowMainAudio", "UnborrowMainAudio"),
     };
     let acquire = match mode {
-        RecoveryMode::Take => {
+        MainAudioRecoveryAction::Take => {
             session
                 .take_audio(
                     ResourceTransferPriority::UserInitiated,
@@ -391,7 +376,7 @@ pub(crate) async fn recover_main_audio(
                 )
                 .await
         }
-        RecoveryMode::Borrow => {
+        MainAudioRecoveryAction::Borrow => {
             session
                 .borrow_audio(
                     ResourceTransferPriority::UserInitiated,
@@ -411,8 +396,8 @@ pub(crate) async fn recover_main_audio(
         json!({"source":source,"mode":mode.as_str(),"step":acquire_step,"ok":true})
     });
     let release = match mode {
-        RecoveryMode::Take => session.untake_audio().await,
-        RecoveryMode::Borrow => session.unborrow_audio().await,
+        MainAudioRecoveryAction::Take => session.untake_audio().await,
+        MainAudioRecoveryAction::Borrow => session.unborrow_audio().await,
     };
     match release {
         Ok(state) => {

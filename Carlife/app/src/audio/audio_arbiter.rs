@@ -18,7 +18,7 @@ use catplay_carplay::modes::{EntityEnum, SpeechMode, SpeechState};
 use crossbeam_queue::ArrayQueue;
 use duplex::Duplex;
 use lycarplay_carlife_audio::{MicrophoneInput, PcmFormat, PcmWriter, Role as PcmRole};
-use openlife_md::{AssistantCommand, AssistantMode, CallCommand, CallMode, HostCommand, Media as Music, Navi, PhoneState};
+use openlife_md::{AssistantCommand, AssistantMode, CallCommand, CallMode, HostCommand, Media as Music, Navi};
 use serde_json::json;
 use std::{
     collections::VecDeque,
@@ -205,8 +205,7 @@ struct Voice {
     closing_mic: bool,
     mode: SpeechState,
     phone_call: bool,
-    phone_states: VecDeque<PhoneState>,
-    phone_md_dirty: bool,
+    phone_active_sent: bool,
     // MainAudio can reopen in the middle of one answer. Carry only the turn.
     resume_reply: bool,
     ch4_tail_deadline: Option<Instant>,
@@ -306,7 +305,7 @@ impl AudioArbiter {
             }
             drop(state);
             if started {
-                link.cancel_waiting_main_audio_recovery(Some(stream.phone), "call active");
+                link.0.main_audio_recovery.cancel_waiting(Some(stream.phone), "call active");
             }
             return Ok(());
         }
@@ -404,7 +403,10 @@ impl CarManager {
         &self.arbiter().metrics[role.index()]
     }
     pub(crate) fn switch_phone_audio(&self, phone: Option<u64>) {
-        self.cancel_waiting_main_audio_recovery(None, "phone switched");
+        self.0.main_audio_recovery.cancel_waiting(
+            None,
+            if phone.is_none() { "phone disconnected" } else { "phone switched" },
+        );
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
         let mut media = arbiter.media();
@@ -435,11 +437,6 @@ impl CarManager {
         state.phone = phone;
         state.mode = SpeechState::default();
         state.phone_call = false;
-        state.phone_states.retain(|cmd| *cmd == PhoneState::Reset);
-        if state.phone_md_dirty && state.phone_states.is_empty() {
-            state.phone_states.push_back(PhoneState::Reset);
-        }
-        state.phone_md_dirty = false;
         arbiter.wake();
     }
     fn prompt_interrupted(&self, reason: &'static str) {
@@ -449,7 +446,6 @@ impl CarManager {
         }
     }
     pub(crate) fn reset_speech(&self) {
-        self.cancel_waiting_main_audio_recovery(None, "session reset");
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
         arbiter.microphone.clear();
@@ -466,17 +462,11 @@ impl CarManager {
         let phase = state.phase;
         state.duplex.discard(self);
         state.cancel(self);
-        let mut phone_states = VecDeque::new();
-        if state.phone_call {
-            phone_states.push_back(PhoneState::Active);
-        }
         // Live recorders retain their requests across an HU reconnect.
         *state = Voice {
             phone: state.phone,
             mode: if resume_listen { state.mode } else { SpeechState::default() },
             phone_call: state.phone_call,
-            phone_states,
-            phone_md_dirty: false,
             phase: if resume_listen { phase } else { Phase::Waiting },
             calls: state.calls.reconnect(self),
             requests: state.requests,
@@ -714,10 +704,6 @@ impl CarManager {
         let hangup = state.phone_call && !active;
         self.timeline("phone->app", "phone.call", || json!({"active":active}));
         state.phone_call = active;
-        let next = if active { PhoneState::Active } else { PhoneState::Idle };
-        if state.phone_states.back() != Some(&next) {
-            state.phone_states.push_back(next);
-        }
         self.arbiter().wake();
         hangup
     }
@@ -845,21 +831,6 @@ impl CarManager {
         true
     }
     pub(crate) fn drive_audio(&self) -> AppResult<()> {
-        let cancel = {
-            let state = self.arbiter().voice();
-            if state.phone_call {
-                Some((state.phone, "call active"))
-            } else if state.calls.blocks() {
-                Some((state.phone, "call active"))
-            } else if state.mode.mode != SpeechMode::None {
-                Some((state.phone, "speech active"))
-            } else {
-                None
-            }
-        };
-        if let Some((phone, reason)) = cancel {
-            self.cancel_waiting_main_audio_recovery(phone, reason);
-        }
         let mut state = self.arbiter().voice();
         state.retry = None;
         state.expire_ch4_tail();
@@ -1222,31 +1193,17 @@ impl Voice {
         }
         Ok(())
     }
-    fn drive_phone_states(&mut self, link: &CarManager, allow_idle: bool) -> AppResult<()> {
-        while let Some(&next) = self.phone_states.front() {
-            if next == PhoneState::Idle && (!allow_idle || self.calls.pending_start()) {
-                break;
-            }
-            link.send_command(HostCommand::PhoneState(next))?;
-            self.phone_states.pop_front();
-            self.phone_md_dirty = next != PhoneState::Reset;
-        }
-        Ok(())
-    }
-
     fn drive(&mut self, link: &CarManager) -> AppResult<()> {
         if self.probe.is_some() {
             return self.drive_probe(link);
         }
         let negotiated = link.voice_ready();
-        if negotiated {
-            self.drive_phone_states(link, false)?;
+        if negotiated && self.phone_active_sent != self.phone_call {
+            link.send_command(HostCommand::PhoneActive(self.phone_call))?;
+            self.phone_active_sent = self.phone_call;
         }
         if self.calls.busy() {
             self.drive_call(link)?;
-        }
-        if negotiated {
-            self.drive_phone_states(link, true)?;
         }
         if self.calls.blocks() {
             return Ok(());

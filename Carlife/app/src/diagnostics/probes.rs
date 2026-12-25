@@ -443,17 +443,10 @@ impl CarManager {
                         }
                         reply.send(result).is_ok()
                     }
-                    DiagnosticAction::RecoverMainAudio { reply } => {
-                        let result = self.diagnostic_recover_main_audio(&monitor).await;
+                    DiagnosticAction::RecoverMainAudio { mode, reply } => {
+                        let result = self.diagnostic_recover_main_audio(&monitor, mode).await;
                         if let Err(error) = &result {
-                            monitor.error("CarPlay MainAudio recovery (Take)", error);
-                        }
-                        reply.send(result).is_ok()
-                    }
-                    DiagnosticAction::BorrowMainAudio { reply } => {
-                        let result = self.diagnostic_borrow_main_audio(&monitor).await;
-                        if let Err(error) = &result {
-                            monitor.error("CarPlay MainAudio recovery (Borrow)", error);
+                            monitor.error(&format!("CarPlay MainAudio recovery ({})", mode.as_str()), error);
                         }
                         reply.send(result).is_ok()
                     }
@@ -491,22 +484,16 @@ impl CarManager {
         }
         Ok(())
     }
-    pub(crate) async fn diagnostic_recover_main_audio(&self, monitor: &Monitor) -> AppResult<serde_json::Value> {
-        self.diagnostic_main_audio_recovery(monitor, crate::proxy_rpc::rx_bridge::RecoveryMode::Take).await
-    }
-    pub(crate) async fn diagnostic_borrow_main_audio(&self, monitor: &Monitor) -> AppResult<serde_json::Value> {
-        self.diagnostic_main_audio_recovery(monitor, crate::proxy_rpc::rx_bridge::RecoveryMode::Borrow).await
-    }
-    async fn diagnostic_main_audio_recovery(
+    pub(crate) async fn diagnostic_recover_main_audio(
         &self,
         monitor: &Monitor,
-        mode: crate::proxy_rpc::rx_bridge::RecoveryMode,
+        mode: crate::config::MainAudioRecoveryAction,
     ) -> AppResult<serde_json::Value> {
         let phone = self.active_carplay_phone()?;
         let session = self
             .phone_session(phone)
             .ok_or_else(|| "当前未连接 CarPlay 会话，无法恢复主音频".to_string())?;
-        let rx = self.start_main_audio_recovery(phone, session, monitor, mode, "manual", None)?;
+        let rx = self.0.main_audio_recovery.start_manual(self, session, monitor, mode)?;
         rx.await
             .map_err(|_| "CarPlay 会话已断开，主音频恢复被中断".to_string())?
     }
@@ -520,8 +507,7 @@ fn reject_busy(action: DiagnosticAction) {
         | CancelProbe { reply, .. }
         | DuplexTest { reply }
         | TestHud { reply }
-        | RecoverMainAudio { reply }
-        | BorrowMainAudio { reply } => reply.send(Err(error)).is_ok(),
+        | RecoverMainAudio { reply, .. } => reply.send(Err(error)).is_ok(),
         RecordCh5 { reply } => reply.send(Err(error)).is_ok(),
     };
     if !sent {

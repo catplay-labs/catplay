@@ -26,7 +26,6 @@ pub(crate) fn allowed(method: &str, path: &str) -> bool {
                 | "/carlife/api/diag/ch4_ch5_duplex"
                 | "/carlife/api/diag/test_hud"
                 | "/carlife/api/diag/recover_main_audio"
-                | "/carlife/api/diag/borrow_main_audio"
                 | "/carlife/api/diag/hu-sample.json"
         )
     )

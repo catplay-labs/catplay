@@ -660,7 +660,7 @@ test('original duplex and HUD keep empty POST bodies, recording still downloads 
     await pending;
   }
   assert.deepEqual(h.calls.slice(-5).map(([url,o])=>[url,o.method,o.body]),[
-    [probePath,'POST','{}'],['/carlife/api/diag/test_hud','POST','{}'],['/carlife/api/diag/record_ch5.wav',undefined,undefined],['/carlife/api/diag/recover_main_audio','POST','{}'],['/carlife/api/diag/borrow_main_audio','POST','{}']
+    [probePath,'POST','{}'],['/carlife/api/diag/test_hud','POST','{}'],['/carlife/api/diag/record_ch5.wav',undefined,undefined],['/carlife/api/diag/recover_main_audio','POST','{"mode":"take"}'],['/carlife/api/diag/recover_main_audio','POST','{"mode":"borrow"}']
   ]);
   assert.match(byId('hardware-result').textContent,/BorrowMainAudio/);
   assert.equal(h.doc.body.children.at(-1).download,'lynxair-ch5-5s.wav');

@@ -347,12 +347,18 @@ fn active_diagnostic_samples_do_not_enter_the_call_fifo() {
 #[tokio::test(flavor = "current_thread")]
 async fn manual_main_audio_recovery_rejects_disconnected_and_in_call_sessions() {
     let (link, monitor) = fixture();
-    let err = link.diagnostic_recover_main_audio(&monitor).await.unwrap_err();
+    let err = link
+        .diagnostic_recover_main_audio(&monitor, crate::config::MainAudioRecoveryAction::Take)
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("未连接 CarPlay"), "{err}");
 
     link.record_phone(1);
     link.phone_call_mode(1, true);
-    let err = link.diagnostic_recover_main_audio(&monitor).await.unwrap_err();
+    let err = link
+        .diagnostic_recover_main_audio(&monitor, crate::config::MainAudioRecoveryAction::Take)
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("通话中"), "{err}");
 }
 

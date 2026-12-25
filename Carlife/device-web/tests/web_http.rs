@@ -337,6 +337,53 @@ async fn hangup_recovery_persists_validates_and_hot_reloads_without_restart() {
 }
 
 #[tokio::test]
+async fn recover_main_audio_route_accepts_take_borrow_and_default_and_removes_borrow_route() {
+    let dir = TempDir::new();
+    let (server, mut actions, _) = state(dir.0.join("config.toml"));
+
+    for (body, expected) in [
+        (json!({"mode": "take"}), MainAudioRecoveryAction::Take),
+        (json!({"mode": "borrow"}), MainAudioRecoveryAction::Borrow),
+        (json!({}), MainAudioRecoveryAction::Take),
+    ] {
+        let server_clone = server.clone();
+        let req = request("POST", "/carlife/api/diag/recover_main_audio", Some(&body));
+        let task = tokio::spawn(async move { exchange(server_clone, req).await });
+        match actions.recv().await.expect("DiagnosticAction queued") {
+            DiagnosticAction::RecoverMainAudio { mode, reply } => {
+                assert_eq!(mode, expected);
+                reply.send(Ok(json!({"ok": true, "mode": mode.as_str()}))).unwrap();
+            }
+            _ => panic!("expected RecoverMainAudio"),
+        }
+        let response = task.await.unwrap();
+        assert_eq!(status(&response), 200);
+        assert_eq!(value(&response)["mode"], expected.as_str());
+    }
+
+    assert_eq!(
+        status(
+            &exchange(
+                server.clone(),
+                request("POST", "/carlife/api/diag/recover_main_audio", Some(&json!({"mode": "off"})))
+            )
+            .await
+        ),
+        400
+    );
+    assert_eq!(
+        status(
+            &exchange(
+                server,
+                request("POST", "/carlife/api/diag/borrow_main_audio", Some(&json!({})))
+            )
+            .await
+        ),
+        404
+    );
+}
+
+#[tokio::test]
 async fn siri_channel_is_saved_independently_and_applied_only_after_reload() {
     let dir = TempDir::new();
     let path = dir.0.join("config.toml");

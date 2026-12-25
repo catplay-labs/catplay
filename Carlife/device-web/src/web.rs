@@ -1,6 +1,6 @@
 use crate::{
     AppResult,
-    config::{Config, HangupRecoveryConfig, MAX_CONFIG_BYTES, TelephonyMode},
+    config::{Config, HangupRecoveryConfig, MAX_CONFIG_BYTES, MainAudioRecoveryAction, TelephonyMode},
     diagnostics::{Diagnostics, EXPORT_BUDGET},
 };
 use serde::Deserialize;
@@ -71,9 +71,7 @@ pub enum DiagnosticAction {
         reply: oneshot::Sender<AppResult<Value>>,
     },
     RecoverMainAudio {
-        reply: oneshot::Sender<AppResult<Value>>,
-    },
-    BorrowMainAudio {
+        mode: MainAudioRecoveryAction,
         reply: oneshot::Sender<AppResult<Value>>,
     },
 }
@@ -510,6 +508,15 @@ enum DuplexRequest {
     Original {},
     WithMode { mode: String, probe_id: String },
 }
+fn default_recover_mode() -> MainAudioRecoveryAction {
+    MainAudioRecoveryAction::Take
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverMainAudioRequest {
+    #[serde(default = "default_recover_mode")]
+    mode: MainAudioRecoveryAction,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResetRequest {
@@ -717,15 +724,9 @@ async fn route(request: &Request, state: &Arc<WebState>) -> HttpResult<Response>
             Response::json(200, &action_reply(receiver).await?)
         }
         ("POST", "/api/diag/recover_main_audio") => {
-            let _: EmptyRequest = json_body(request)?;
+            let req: RecoverMainAudioRequest = json_body(request)?;
             let (reply, receiver) = oneshot::channel();
-            enqueue(state, DiagnosticAction::RecoverMainAudio { reply })?;
-            Response::json(200, &action_reply(receiver).await?)
-        }
-        ("POST", "/api/diag/borrow_main_audio") => {
-            let _: EmptyRequest = json_body(request)?;
-            let (reply, receiver) = oneshot::channel();
-            enqueue(state, DiagnosticAction::BorrowMainAudio { reply })?;
+            enqueue(state, DiagnosticAction::RecoverMainAudio { mode: req.mode, reply })?;
             Response::json(200, &action_reply(receiver).await?)
         }
         _ => Err(HttpError::new(404, "route not found")),

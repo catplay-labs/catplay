@@ -40,6 +40,22 @@ pub enum SiriReplyChannel {
     Ch4,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MainAudioRecoveryAction {
+    Borrow,
+    Take,
+}
+
+impl MainAudioRecoveryAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Borrow => "borrow",
+            Self::Take => "take",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HangupRecoveryMode {
@@ -55,6 +71,14 @@ impl HangupRecoveryMode {
             Self::Off => "off",
             Self::Borrow => "borrow",
             Self::Take => "take",
+        }
+    }
+
+    pub fn to_action(self) -> Option<MainAudioRecoveryAction> {
+        match self {
+            Self::Off => None,
+            Self::Borrow => Some(MainAudioRecoveryAction::Borrow),
+            Self::Take => Some(MainAudioRecoveryAction::Take),
         }
     }
 }
