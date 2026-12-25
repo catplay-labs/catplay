@@ -654,15 +654,44 @@ test('probe conflicts and invalid statistics are visible and never reported as s
 test('original duplex and HUD keep empty POST bodies, recording still downloads WAV without a stop button',async()=>{
   const h=await hardwareHarness(url=>url.endsWith('.wav') ? {ok:true,status:200,blob:async()=>new Blob(['RIFF'])} : reply({}));
   const byId=h.doc.getElementById;
-  for (const id of ['duplex','hud','record']) {
+  for (const id of ['duplex','hud','record','recover-main-audio','borrow-main-audio']) {
     const pending=byId(id).click();
     assert.equal(byId('cancel-probe').hidden,true);
     await pending;
   }
-  assert.deepEqual(h.calls.slice(-3).map(([url,o])=>[url,o.method,o.body]),[
-    [probePath,'POST','{}'],['/carlife/api/diag/test_hud','POST','{}'],['/carlife/api/diag/record_ch5.wav',undefined,undefined]
+  assert.deepEqual(h.calls.slice(-5).map(([url,o])=>[url,o.method,o.body]),[
+    [probePath,'POST','{}'],['/carlife/api/diag/test_hud','POST','{}'],['/carlife/api/diag/record_ch5.wav',undefined,undefined],['/carlife/api/diag/recover_main_audio','POST','{"mode":"take"}'],['/carlife/api/diag/recover_main_audio','POST','{"mode":"borrow"}']
   ]);
+  assert.match(byId('hardware-result').textContent,/BorrowMainAudio/);
   assert.equal(h.doc.body.children.at(-1).download,'lynxair-ch5-5s.wav');
   for(const timer of h.timers.filter(t=>t.ms===60000))timer.callback();
+  assert.deepEqual(h.errors,[]);
+});
+
+test('hangup recovery settings hot-reload without restart and last recovery status is displayed',async()=>{
+  const base = require('./config-fixture.cjs');
+  const recovery = {source:'hangup',mode:'borrow',delay_ms:1000,result:'ok',main_audio:'ControllerHas',error:null,at_ms:5000};
+  const h = pageHarness('carlife',async(url,options)=>{
+    if (url==='/system/api/status') return reply(systemStatus);
+    if (url==='/carlife/api/status') return reply({...carlifeStatus,uptime_ms:12000,sections:{...carlifeStatus.sections,main_audio_recovery:recovery}});
+    assert.equal(url,'/carlife/api/config');
+    return options.method==='POST' ? reply({config:JSON.parse(options.body),requires_restart:false}) : reply(base);
+  });
+  await h.settle();
+  const byId = h.doc.getElementById;
+  assert.equal(byId('hangup-saved').textContent,'Borrow（借还） · 1000 ms');
+  assert.match(byId('main-audio-recovery').textContent,/成功 \(ok\).*自动 \(hangup\).*borrow.*1000 ms/);
+  assert.match(byId('main-audio-recovery-detail').textContent,/ControllerHas.*启动后 5\.0 秒（7 秒前）/);
+  const fields = Object.fromEntries(h.doc.querySelectorAll('[data-path]').map(input=>[input.dataset.path,input]));
+  fields['hangup_recovery.mode'].value = 'take';
+  fields['hangup_recovery.delay_ms'].value = '1500';
+  byId('config-form').handlers.input();
+  assert.match(byId('hangup-help').textContent,/TakeMainAudio/);
+  await byId('config-form').handlers.submit({preventDefault(){}});
+  const post = h.calls.find(([,o])=>o?.method==='POST');
+  assert.deepEqual(JSON.parse(post[1].body).hangup_recovery,{mode:'take',delay_ms:1500});
+  assert.equal(byId('hangup-saved').textContent,'Take（抢占后释放） · 1500 ms');
+  assert.match(byId('notice').textContent,/立即热生效/);
+  assert.doesNotMatch(byId('notice').textContent,/重启/);
   assert.deepEqual(h.errors,[]);
 });

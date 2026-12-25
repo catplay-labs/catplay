@@ -27,6 +27,7 @@ pub(crate) struct Inner {
     arbiter: AudioArbiter,
     config: Config,
     pub(crate) next_call: watch::Sender<crate::config::TelephonyMode>,
+    pub(crate) next_hangup_recovery: watch::Sender<crate::config::HangupRecoveryConfig>,
     renderer: Option<crate::connection_ui::RenderFrame>,
     pub(crate) outlet: Arc<Outlet>,
     pub(super) sink: Arc<Sink>,
@@ -47,6 +48,7 @@ pub(crate) struct Inner {
     pub(crate) tbt_subscribed: AtomicBool,
     assistant_mode: std::sync::atomic::AtomicU8,
     pub(super) metadata: Mutex<Metadata>,
+    pub(crate) main_audio_recovery: super::main_audio_recovery::MainAudioRecovery,
 }
 fn default_assistant_mode(channel: crate::config::SiriReplyChannel) -> openlife_md::AssistantMode {
     match channel {
@@ -92,6 +94,7 @@ impl CarManager {
             idr_requested: AtomicBool::new(false),
             renderer: None,
             next_call: watch::Sender::new(config.telephony_mode),
+            next_hangup_recovery: watch::Sender::new(config.hangup_recovery),
             config,
             start: Instant::now(),
             ready: AtomicBool::new(false),
@@ -107,6 +110,7 @@ impl CarManager {
             tbt_subscribed: AtomicBool::new(false),
             assistant_mode: std::sync::atomic::AtomicU8::new(assistant_mode_code(assistant_mode)),
             metadata: Mutex::default(),
+            main_audio_recovery: super::main_audio_recovery::MainAudioRecovery::default(),
         }))
     }
     pub(crate) fn arbiter(&self) -> &AudioArbiter {
@@ -131,6 +135,9 @@ impl CarManager {
     }
     pub fn config(&self) -> &Config {
         &self.0.config
+    }
+    pub(crate) fn hangup_recovery(&self) -> crate::config::HangupRecoveryConfig {
+        *self.0.next_hangup_recovery.borrow()
     }
     pub(crate) fn assistant_mode(&self) -> openlife_md::AssistantMode {
         match self.0.assistant_mode.load(Ordering::Acquire) {
@@ -400,6 +407,7 @@ impl CarManager {
             Ordering::Release,
         );
 
+        inner.main_audio_recovery.cancel_waiting(None, "session reset");
         if let Some((control, _worker)) = inner.control.lock().expect("control mutex poisoned").take() {
             // Serialize retirement with SETUP/RECORD and stream creation, including
             // requests already queued when the transport went away.
@@ -477,6 +485,13 @@ use crate::audio::{
 };
 
 impl CarManager {
+    pub(crate) fn phone_session(&self, phone: u64) -> Option<catplay_carplay::carplay_rx::AirPlayReceiverHandleRef> {
+        let control = self.0.control.lock().expect("control mutex poisoned");
+        let (control, _) = control.as_ref()?;
+        let phones = control.phones.lock().expect("phone sessions mutex poisoned");
+        phones.as_ref()?.get(&phone).cloned()
+    }
+
     pub(crate) fn control(&self) -> Option<Control> {
         let control = self.0.control.lock().expect("control mutex poisoned");
         if self.carplay_ready() {
@@ -510,7 +525,15 @@ impl CarManager {
                     }
                     TxAdapterOp::Modes { speech, phone_call } => {
                         link.speech_mode(phone, speech);
-                        link.phone_call_mode(phone, phone_call);
+                        let hangup = link.phone_call_mode(phone, phone_call);
+                        if phone_call {
+                            link.0.main_audio_recovery.cancel_waiting(Some(phone), "call active");
+                        } else if speech.mode != catplay_carplay::modes::SpeechMode::None {
+                            link.0.main_audio_recovery.cancel_waiting(Some(phone), "speech active");
+                        }
+                        if hangup && let Some(session) = phones.get(&phone).cloned() {
+                            link.0.main_audio_recovery.start_hangup(&link, phone, session, &monitor);
+                        }
                     }
                     TxAdapterOp::Screen(reply) => respond(phone, reply, Box::new(Screen::new(link.clone(), monitor.clone(), phone))),
                     TxAdapterOp::Audio {

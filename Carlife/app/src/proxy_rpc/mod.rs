@@ -1,6 +1,7 @@
 pub(crate) mod avc;
 pub(crate) mod car_manager;
 pub(crate) mod car_to_iphone;
+pub(crate) mod main_audio_recovery;
 pub(crate) mod metadata;
 pub(crate) mod metadata_mapping;
 pub(crate) mod nav;

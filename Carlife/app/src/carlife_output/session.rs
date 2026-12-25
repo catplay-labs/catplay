@@ -86,9 +86,7 @@ impl Delegate for Host {
     }
     fn assistant_changed(&self, state: Option<openlife_md::AssistantState>) {
         self.link.timeline("MD->app","assistant.changed",||json!({"state":state.map(|s|json!({"mode":format!("{:?}",s.mode),"microphone":s.microphone_active,"reply":s.reply_active}))}));
-        if state.is_none() {
-            self.link.assistant_released();
-        }
+        self.link.assistant_changed(state.map(|s| s.mode));
     }
     fn state_changed(&self, state: SessionState) {
         let inner = &self.link.0;

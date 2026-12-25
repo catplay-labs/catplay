@@ -19,7 +19,7 @@ ADB 序列号为 `LynxAir-<完整大写 SID>`，hostname 为 `lynxair-<完整小
 - **Siri 音频（`siri_reply_channel`）**：默认 `auto`（跟随车型配置；通用配置使用 CH4 TTS 半双工，识别到本田 `20772104` 后使用 CH5 VR 半双工），可选 `ch5`（CH5 VR 半双工）、`ch4`（CH5 → CH4 TTS 半双工）或 `ch5_duplex`（CH5 VR 全双工）。页面同时显示已保存值与当前生效值，修改后需重启主程序生效。
 - **通话音频（`telephony_mode`）**：默认 `auto`（跟随车机配置；当前通用与本田 `20772104` 均使用 `downlink_only`），可选 `duplex_ch5`（CH5 VR 全双工）、`duplex_ch3_ch5`（CH3 MEDIA + CH5 MIC）、`duplex_ch4_ch5`（CH4 TTS + CH5 MIC）、`downlink_only`（CH4 TTS 仅下行）或 `muted`（静音）。保存后**从下次通话生效**，无需重启主程序；页面分别显示本次通话生效模式（含自动/手动来源）与下次通话配置。
 - **高级参数与传输**（完整示例见 [config.example.toml](../device-config/config.example.toml)）：
-  - 本田蓝牙 MAC（`oem_bt_mac`，可留空）、录音启动后麦克风延迟（`mic_after_tips_ms`，默认 `0` ms，0–10000）、CH4 TTS 采样率（`ch4_sample_rate`，默认 `16000` Hz，可选 `8000`/`16000`/`24000`/`32000`/`44100`/`48000`）、传输模式（`carlife_transport`，默认 `usb`；可选 `tcp_listen`，监听 `carlife_tcp_bind`，默认 `127.0.0.1`）。
+  - 本田蓝牙 / `bluetoothIDs` 覆盖 MAC（`oem_bt_mac`，留空时自动发送盒子本机蓝牙适配器地址，仅需手动覆盖时填写）、录音启动后麦克风延迟（`mic_after_tips_ms`，默认 `0` ms，0–10000）、CH4 TTS 采样率（`ch4_sample_rate`，默认 `16000` Hz，可选 `8000`/`16000`/`24000`/`32000`/`44100`/`48000`）、传输模式（`carlife_transport`，默认 `usb`；可选 `tcp_listen`，监听 `carlife_tcp_bind`，默认 `127.0.0.1`）。
   - 低延迟调节（`playback.*`）：`media_start_ms` 默认 `0`（0–600 ms）；`nav_start_ms` 与 `speech_start_ms` 默认 `32` ms（上限为 `voice_buffer_ms`）；`telephony_start_ms` 默认 `32` ms（`duplex_ch3_ch5` 时上限 `600` ms，其余上限 `voice_buffer_ms`）；`voice_buffer_ms` 默认 `80`（20–80 ms）；`mic_buffer_ms` 默认 `160`（128–320 ms）；`max_video_fps` 默认 `30`（15–30）。各音频角色上报延迟 `audio_latencies_ms.*.{input,output}` 默认均为 `0`（0–2000 ms）。
   - 除 `telephony_mode` 外，其余 CarLife 参数保存后需到「系统管理」重启主程序生效。配对目录只读展示；提交配置时省略密码会保留现有热点密码。
 - **真实硬件测试与独立导出**（需已连接 CarLife，请停车并调低音量，每次仅运行一项）：

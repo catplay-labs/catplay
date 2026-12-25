@@ -40,6 +40,85 @@ pub enum SiriReplyChannel {
     Ch4,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MainAudioRecoveryAction {
+    Borrow,
+    Take,
+}
+
+impl MainAudioRecoveryAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Borrow => "borrow",
+            Self::Take => "take",
+        }
+    }
+}
+
+impl From<MainAudioRecoveryAction> for HangupRecoveryMode {
+    fn from(action: MainAudioRecoveryAction) -> Self {
+        match action {
+            MainAudioRecoveryAction::Borrow => Self::Borrow,
+            MainAudioRecoveryAction::Take => Self::Take,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HangupRecoveryMode {
+    Off,
+    #[default]
+    Borrow,
+    Take,
+}
+
+impl HangupRecoveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Borrow => "borrow",
+            Self::Take => "take",
+        }
+    }
+
+    pub fn to_action(self) -> Option<MainAudioRecoveryAction> {
+        match self {
+            Self::Off => None,
+            Self::Borrow => Some(MainAudioRecoveryAction::Borrow),
+            Self::Take => Some(MainAudioRecoveryAction::Take),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HangupRecoveryConfig {
+    pub mode: HangupRecoveryMode,
+    pub delay_ms: u32,
+}
+
+impl Default for HangupRecoveryConfig {
+    fn default() -> Self {
+        Self {
+            mode: HangupRecoveryMode::Borrow,
+            delay_ms: 1000,
+        }
+    }
+}
+
+impl HangupRecoveryConfig {
+    pub const MAX_DELAY_MS: u32 = 5000;
+
+    fn validate(&self) -> AppResult<()> {
+        if self.delay_ms > Self::MAX_DELAY_MS {
+            return Err("hangup_recovery.delay_ms must be 0–5000 ms".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AudioLatency {
@@ -128,7 +207,7 @@ impl PlaybackConfig {
             return Err("playback startup delay exceeds 600 ms for CH3 or voice_buffer_ms for voice".into());
         }
         if !(128..=320).contains(&self.mic_buffer_ms) {
-            return Err("playback mic_buffer_ms must be128–320ms to retain a complete4096-byte Ch5 packet".into());
+            return Err("playback mic_buffer_ms must be 128–320ms to retain a complete 4096-byte Ch5 packet".into());
         }
         if !(15..=30).contains(&self.max_video_fps) {
             return Err("playback max_video_fps must be 15–30".into());
@@ -148,6 +227,7 @@ pub struct Config {
     pub oem_bt_mac: String,
     pub telephony_mode: TelephonyMode,
     pub siri_reply_channel: SiriReplyChannel,
+    pub hangup_recovery: HangupRecoveryConfig,
     pub mic_after_tips_ms: u32,
     #[serde(rename = "nav_hangover_ms", skip_serializing, deserialize_with = "legacy_ms")]
     pub legacy_nav_hangover_ms: (),
@@ -169,6 +249,7 @@ impl Default for Config {
             oem_bt_mac: String::new(),
             telephony_mode: TelephonyMode::default(),
             siri_reply_channel: SiriReplyChannel::default(),
+            hangup_recovery: HangupRecoveryConfig::default(),
             mic_after_tips_ms: 0,
             legacy_nav_hangover_ms: (),
             ch4_sample_rate: 16000,
@@ -183,6 +264,7 @@ impl Default for Config {
 impl Config {
     pub fn validate(&self, ram_only: bool) -> AppResult<()> {
         self.playback.validate(self.telephony_mode)?;
+        self.hangup_recovery.validate()?;
         if self.ssid.is_empty() || self.ssid.len() > 32 || self.ssid.chars().any(char::is_control) {
             return Err("ssid must contain 1–32 UTF-8 bytes without control characters".into());
         }
@@ -249,6 +331,7 @@ impl Config {
             iface: self.iface.clone(),
             wifi_channel: self.wifi_channel,
             telephony_mode: self.telephony_mode,
+            hangup_recovery: self.hangup_recovery,
             ..applied.clone()
         };
         self != &comparable

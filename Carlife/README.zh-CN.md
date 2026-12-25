@@ -41,7 +41,7 @@ P2L 将无线 CarPlay 会话与车机生命周期严格绑定：车机完成 Car
 | 传输方向 | 处理方式 |
 | --- | --- |
 | 视频传给车机 | P2L 向手机声明 1280 × 720 分辨率并直接透传 H.264 视频流，无需转码。[视频适配器](app/src/proxy_rpc/avc.rs)会按需为关键帧补齐缺少的 SPS/PPS。转接盒本地连接画面由 CatPlay 的界面渲染器和纯 Rust H.264 帧内编码器（`catplay_intra`）生成。 |
-| 音频传给车机 | CatPlay 只解码一次 AAC（`fdk-aac`）或 Opus（`catplay_opus`），并将 RTP 丢包补偿限制在实际时间戳间隔内。[carlife-audio](carlife-audio/) 将 PCM 转换为 CarLife 帧：CH3 媒体使用 48 kHz 立体声 4096 字节定长包，CH4 语音 / CH5 VR 使用 20 ms 单声道包，普通导航的 CH4 PCM 则在每次重采样后立即发送。超过 10,240 字节的载荷才拆包，各采样率上限相同。短包不攒包、不补零，PTS 按累计输出采样数计算。[音频调度模块](app/src/audio/audio_arbiter.rs)协调通话（将 CarPlay 通话状态同步到 OpenLife `PhoneState` 以便语音/VR 通道恢复）、Siri、提示音和麦克风采集。 |
+| 音频传给车机 | CatPlay 只解码一次 AAC（`fdk-aac`）或 Opus（`catplay_opus`），并将 RTP 丢包补偿限制在实际时间戳间隔内。[carlife-audio](carlife-audio/) 将 PCM 转换为 CarLife 帧：CH3 媒体使用 48 kHz 立体声 4096 字节定长包，CH4 语音 / CH5 VR 使用 20 ms 单声道包，普通导航的 CH4 PCM 则在每次重采样后立即发送。超过 10,240 字节的载荷才拆包，各采样率上限相同。短包不攒包、不补零，PTS 按累计输出采样数计算。[音频调度模块](app/src/audio/audio_arbiter.rs)协调通话（将 CarPlay 通话状态同步到 OpenLife `PhoneActive`）、Siri、提示音和麦克风采集。 |
 | 车机输入传回手机 | OpenLife 处理 CarLife 协议、车型适配和输入过滤。[输入模块](app/src/proxy_rpc/car_to_iphone.rs)将触摸、媒体按键和旋钮操作转换为 CarPlay HID 报告。麦克风音频通过音频适配器回传。 |
 
 系统服务负责初始化无线芯片，管理 BlueZ、D-Bus、Wi-Fi 热点、DHCP、ADB 和 USB gadget。选择 USB 传输时，应用打开 `/dev/usb_accessory`，等待进入 Android Open Accessory（AOA）模式。OpenLife 负责会话协商和协议心跳；车机会话建立且视频初始化提供显示参数后，盒子就可以邀请 iPhone 连接，无需等待 `VIDEO_START`。

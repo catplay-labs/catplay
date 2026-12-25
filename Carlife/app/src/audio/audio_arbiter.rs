@@ -18,7 +18,7 @@ use catplay_carplay::modes::{EntityEnum, SpeechMode, SpeechState};
 use crossbeam_queue::ArrayQueue;
 use duplex::Duplex;
 use lycarplay_carlife_audio::{MicrophoneInput, PcmFormat, PcmWriter, Role as PcmRole};
-use openlife_md::{AssistantCommand, AssistantMode, CallCommand, CallMode, HostCommand, Media as Music, Navi, PhoneState};
+use openlife_md::{AssistantCommand, AssistantMode, CallCommand, CallMode, HostCommand, Media as Music, Navi};
 use serde_json::json;
 use std::{
     collections::VecDeque,
@@ -32,7 +32,8 @@ use tokio::{
 
 pub(crate) struct AudioArbiter {
     voice: Mutex<Voice>,
-    // The music worker never takes the voice lock. Calls lock voice first.
+    // Lock order: voice -> media, voice -> main_audio_recovery.inner.
+    // Neither media nor main_audio_recovery ever locks voice.
     media: Mutex<Media>,
     microphone: MicrophoneInput,
     metrics: [AudioMetrics; 5],
@@ -110,8 +111,8 @@ impl Playback {
         self.duplex_speech = true;
         link.open_speech(phone, self.id, self.format);
     }
-    fn direct_vr(self, link: &CarManager) -> bool {
-        matches!(self.role, Role::Speech) && link.assistant_mode() == AssistantMode::VrFullDuplex
+    fn direct_vr(self, mode: AssistantMode) -> bool {
+        matches!(self.role, Role::Speech) && mode == AssistantMode::VrFullDuplex
     }
     fn token(self) -> u64 {
         let priority = match self.role {
@@ -205,8 +206,7 @@ struct Voice {
     closing_mic: bool,
     mode: SpeechState,
     phone_call: bool,
-    phone_states: VecDeque<PhoneState>,
-    phone_md_dirty: bool,
+    phone_active_sent: bool,
     // MainAudio can reopen in the middle of one answer. Carry only the turn.
     resume_reply: bool,
     ch4_tail_deadline: Option<Instant>,
@@ -219,6 +219,8 @@ struct Voice {
     writer: Option<AssistantWriter>,
     previous: Option<(Stream, Option<AssistantWriter>)>,
     assistant: Phase,
+    // Frozen per assistant turn so a late Auto channel_id only affects the next turn.
+    turn_mode: Option<AssistantMode>,
     external_recording: bool,
     recording: bool,
     microphone_active: bool,
@@ -250,7 +252,7 @@ impl AudioArbiter {
             let state = self.voice();
             if matches!(stream.role, Role::Telephony) {
                 player.remember_prefix(state.session_epoch, false);
-            } else if stream.direct_vr(link) {
+            } else if stream.direct_vr(state.active_assistant_mode(link)) {
                 player.remember_prefix(state.listen_epoch, !link.voice_ready() || state.calls.blocks());
             } else if stream.duplex_speech && (state.phase == Phase::Waiting || state.stream.as_ref().is_none_or(|s| s.id != stream.id)) {
                 player.discard();
@@ -286,8 +288,9 @@ impl AudioArbiter {
             player.discard();
             return Ok(());
         }
+        let assistant_mode = state.active_assistant_mode(link);
         if let Some(probe) = &mut state.probe {
-            if !stream.duplex_speech && !stream.direct_vr(link) && !matches!(stream.role, Role::Telephony) {
+            if !stream.duplex_speech && !stream.direct_vr(assistant_mode) && !matches!(stream.role, Role::Telephony) {
                 probe.hold(link, stream, player);
                 return Ok(());
             }
@@ -300,8 +303,16 @@ impl AudioArbiter {
             return Ok(());
         }
         if matches!(stream.role, Role::Telephony) {
-            if player.running() || player.readable() != 0 {
+            let started = player.running() || player.readable() != 0;
+            let cancelled = if started {
                 state.play_call(link, stream, player);
+                link.0.main_audio_recovery.take_waiting_locked(Some(stream.phone))
+            } else {
+                None
+            };
+            drop(state);
+            if let Some(cancelled) = cancelled {
+                cancelled.finish("call active");
             }
             return Ok(());
         }
@@ -309,7 +320,7 @@ impl AudioArbiter {
             player.discard();
             return Ok(());
         }
-        if stream.direct_vr(link) {
+        if stream.direct_vr(assistant_mode) {
             if state.requests != 0 || state.calls.blocks() {
                 player.discard();
             } else if player.readable() != 0 {
@@ -375,7 +386,7 @@ impl AudioArbiter {
                 state.calls.finish(link, stream.id, completed);
                 return Ok(());
             }
-            if stream.direct_vr(link) {
+            if stream.direct_vr(state.active_assistant_mode(link)) {
                 state.duplex.finish(link, stream.id, completed);
                 return Ok(());
             }
@@ -429,11 +440,16 @@ impl CarManager {
         state.phone = phone;
         state.mode = SpeechState::default();
         state.phone_call = false;
-        state.phone_states.retain(|cmd| *cmd == PhoneState::Reset);
-        if state.phone_md_dirty && state.phone_states.is_empty() {
-            state.phone_states.push_back(PhoneState::Reset);
+        drop(media);
+        let cancelled = self.0.main_audio_recovery.take_waiting_locked(None);
+        drop(state);
+        if let Some(cancelled) = cancelled {
+            cancelled.finish(if phone.is_none() {
+                "phone disconnected"
+            } else {
+                "phone switched"
+            });
         }
-        state.phone_md_dirty = false;
         arbiter.wake();
     }
     fn prompt_interrupted(&self, reason: &'static str) {
@@ -459,17 +475,11 @@ impl CarManager {
         let phase = state.phase;
         state.duplex.discard(self);
         state.cancel(self);
-        let mut phone_states = VecDeque::new();
-        if state.phone_call {
-            phone_states.push_back(PhoneState::Active);
-        }
         // Live recorders retain their requests across an HU reconnect.
         *state = Voice {
             phone: state.phone,
             mode: if resume_listen { state.mode } else { SpeechState::default() },
             phone_call: state.phone_call,
-            phone_states,
-            phone_md_dirty: false,
             phase: if resume_listen { phase } else { Phase::Waiting },
             calls: state.calls.reconnect(self),
             requests: state.requests,
@@ -496,11 +506,16 @@ impl CarManager {
     }
     // A TTS reply may release the VR module mid-turn. Only MD's final
     // assistant callback completes a requested assistant shutdown.
-    pub(crate) fn assistant_released(&self) {
+    pub(crate) fn assistant_changed(&self, mode: Option<AssistantMode>) {
         let mut state = self.arbiter().voice();
-        state.assistant_releases += 1;
-        state.ch4_finished = false;
-        state.ending_assistant = false;
+        if let Some(mode) = mode {
+            state.turn_mode = Some(mode);
+        } else {
+            state.turn_mode = None;
+            state.assistant_releases += 1;
+            state.ch4_finished = false;
+            state.ending_assistant = false;
+        }
         self.arbiter().wake();
     }
     pub(crate) fn voice_released(&self) {
@@ -628,6 +643,26 @@ impl CarManager {
         }
         Ok(())
     }
+    pub(crate) fn active_carplay_phone(&self) -> AppResult<u64> {
+        let state = self.arbiter().voice();
+        let Some(phone) = state.phone else {
+            return Err("当前未连接 CarPlay 会话，无法恢复主音频".into());
+        };
+        if state.phone_call || state.calls.blocks() {
+            return Err("当前处于通话中，请挂断后再恢复 CarPlay 主音频".into());
+        }
+        Ok(phone)
+    }
+
+    pub(crate) fn with_auto_recovery_gate<R>(&self, phone: u64, f: impl FnOnce(bool) -> R) -> R {
+        let state = self.arbiter().voice();
+        let allowed = state.phone == Some(phone)
+            && !state.phone_call
+            && !state.calls.blocks()
+            && state.mode.mode == SpeechMode::None;
+        f(allowed)
+    }
+
     pub(crate) fn open_speech(&self, phone: u64, id: u64, format: PcmFormat) {
         let mut state = self.arbiter().voice();
         if state.phone != Some(phone) {
@@ -660,16 +695,17 @@ impl CarManager {
             }
         }
         state.resume_reply = false;
+        let assistant_mode = state.active_assistant_mode(self);
         state.stream = Some(Stream {
             id,
             format,
             recorder: false,
-            duplex: self.assistant_mode() == AssistantMode::VrFullDuplex,
+            duplex: assistant_mode == AssistantMode::VrFullDuplex,
             stopped: false,
             pcm: VecDeque::new(),
         });
         if resume_reply
-            || ((self.assistant_mode() == AssistantMode::VrFullDuplex || state.can_resume_ch4())
+            || ((assistant_mode == AssistantMode::VrFullDuplex || state.can_resume_ch4())
                 && state.mode.entity == EntityEnum::Controller
                 && state.mode.mode == SpeechMode::Speaking)
         {
@@ -680,18 +716,16 @@ impl CarManager {
         self.arbiter().wake();
     }
 
-    pub(crate) fn phone_call_mode(&self, phone: u64, active: bool) {
+    pub(crate) fn phone_call_mode(&self, phone: u64, active: bool) -> bool {
         let mut state = self.arbiter().voice();
         if state.phone != Some(phone) || state.phone_call == active {
-            return;
+            return false;
         }
+        let hangup = state.phone_call && !active;
         self.timeline("phone->app", "phone.call", || json!({"active":active}));
         state.phone_call = active;
-        let next = if active { PhoneState::Active } else { PhoneState::Idle };
-        if state.phone_states.back() != Some(&next) {
-            state.phone_states.push_back(next);
-        }
         self.arbiter().wake();
+        hangup
     }
 
     pub(crate) fn speech_mode(&self, phone: u64, mode: SpeechState) {
@@ -706,7 +740,8 @@ impl CarManager {
         );
         state.mode = mode;
         state.resume_reply = false;
-        if self.assistant_mode() == AssistantMode::VrFullDuplex {
+        let assistant_mode = state.active_assistant_mode(self);
+        if assistant_mode == AssistantMode::VrFullDuplex {
             match (mode.entity, mode.mode) {
                 (EntityEnum::Controller, SpeechMode::RecognizingSpeech | SpeechMode::Speaking) => {
                     // A one-way SpeechRecognition player can also be playing.
@@ -744,7 +779,7 @@ impl CarManager {
             // On CH4 the mode update can precede the last MainAudio packets.
             // Keep this player only. Stop still owns the normal PCM finish.
             (_, SpeechMode::None)
-                if self.assistant_mode() == AssistantMode::TtsHalfDuplex
+                if assistant_mode == AssistantMode::TtsHalfDuplex
                     && state.phase == Phase::Reply
                     && state.stream.as_ref().is_some_and(|s| !s.stopped) =>
             {
@@ -968,6 +1003,9 @@ impl Drop for RecorderRequest<'_> {
 }
 
 impl Voice {
+    fn active_assistant_mode(&self, link: &CarManager) -> AssistantMode {
+        self.turn_mode.unwrap_or_else(|| link.assistant_mode())
+    }
     fn can_resume_ch4(&self) -> bool {
         self.ch4_finished && !self.closing_mic
     }
@@ -1032,7 +1070,9 @@ impl Voice {
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             self.ch4_tail_deadline = None;
-            self.stream.as_mut().expect("CH4 reply player").stopped = true;
+            if let Some(stream) = self.stream.as_mut() {
+                stream.stopped = true;
+            }
         }
     }
     fn cancel(&mut self, link: &CarManager) {
@@ -1105,7 +1145,7 @@ impl Voice {
                             }
                             *deadline = now + CH4_TAIL_IDLE;
                         }
-                        let n = samples.len().min(2 * window - stream.pcm.len());
+                        let n = samples.len().min((2 * window).saturating_sub(stream.pcm.len()));
                         stream.pcm.extend(&samples[..n]);
                         dropped -= n;
                         link.arbiter().wake();
@@ -1120,6 +1160,7 @@ impl Voice {
 
     fn start_assistant(&mut self, link: &CarManager, microphone: bool) -> AppResult<()> {
         link.send_command(HostCommand::Assistant(AssistantCommand::Start { microphone }))?;
+        self.turn_mode.get_or_insert_with(|| link.assistant_mode());
         self.ch4_finished = false;
         self.recording = microphone;
         Ok(())
@@ -1151,7 +1192,7 @@ impl Voice {
             link.send_command(HostCommand::Assistant(AssistantCommand::Microphone(true)))?;
             self.recording = true;
         } else if next == Phase::Reply && self.assistant != Phase::Reply {
-            let reply = if link.assistant_mode() == AssistantMode::TtsHalfDuplex {
+            let reply = if self.active_assistant_mode(link) == AssistantMode::TtsHalfDuplex {
                 AssistantCommand::ReplyAt {
                     rate: link.config().ch4_sample_rate,
                 }
@@ -1179,31 +1220,17 @@ impl Voice {
         }
         Ok(())
     }
-    fn drive_phone_states(&mut self, link: &CarManager, allow_idle: bool) -> AppResult<()> {
-        while let Some(&next) = self.phone_states.front() {
-            if next == PhoneState::Idle && (!allow_idle || self.calls.pending_start()) {
-                break;
-            }
-            link.send_command(HostCommand::PhoneState(next))?;
-            self.phone_states.pop_front();
-            self.phone_md_dirty = next != PhoneState::Reset;
-        }
-        Ok(())
-    }
-
     fn drive(&mut self, link: &CarManager) -> AppResult<()> {
         if self.probe.is_some() {
             return self.drive_probe(link);
         }
-        let negotiated = link.voice_ready();
-        if negotiated {
-            self.drive_phone_states(link, false)?;
+        if link.ready() && self.phone_active_sent != self.phone_call {
+            link.send_command(HostCommand::PhoneActive(self.phone_call))?;
+            self.phone_active_sent = self.phone_call;
         }
+        let negotiated = link.voice_ready();
         if self.calls.busy() {
             self.drive_call(link)?;
-        }
-        if negotiated {
-            self.drive_phone_states(link, true)?;
         }
         if self.calls.blocks() {
             return Ok(());
@@ -1247,7 +1274,7 @@ impl Voice {
         if target {
             return self.drive_duplex(link);
         }
-        if self.phase != Phase::Waiting && self.owner != SIRI && link.assistant_mode() != AssistantMode::VrFullDuplex {
+        if self.phase != Phase::Waiting && self.owner != SIRI && self.active_assistant_mode(link) != AssistantMode::VrFullDuplex {
             self.end_prompt(link, "assistant");
             self.owner = SIRI;
         }
@@ -1284,9 +1311,10 @@ impl Voice {
         Ok(())
     }
     fn drain_reply(&mut self, link: &CarManager) -> AppResult<()> {
+        let mode = self.active_assistant_mode(link);
         if let Some((stream, writer)) = &mut self.previous {
             if writer.is_none() {
-                *writer = Some(link.assistant_writer(stream.format)?);
+                *writer = Some(link.assistant_writer(mode, stream.format)?);
             }
             if drain_pcm(
                 link,
@@ -1312,7 +1340,7 @@ impl Voice {
                 }
                 return Ok(());
             }
-            self.writer = Some(link.assistant_writer(stream.format)?);
+            self.writer = Some(link.assistant_writer(mode, stream.format)?);
         }
         let stream = self.stream.as_mut().expect("reply stream");
         let writer = self.writer.as_mut().expect("reply writer");
@@ -1331,7 +1359,7 @@ impl Voice {
     }
 
     fn finish_reply(&mut self, link: &CarManager) -> AppResult<()> {
-        if link.assistant_mode() == AssistantMode::TtsHalfDuplex {
+        if self.active_assistant_mode(link) == AssistantMode::TtsHalfDuplex {
             // Keep the writer until Finish is admitted, including for an empty reply.
             link.send_command(HostCommand::Assistant(AssistantCommand::Finish))?;
             self.assistant = Phase::Waiting;

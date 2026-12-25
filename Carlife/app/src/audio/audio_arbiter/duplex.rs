@@ -81,7 +81,7 @@ impl Duplex {
             .format
             .bytes_for_ms(link.config().playback.voice_buffer_ms as usize)
             / 2;
-        let n = samples.len().min(capacity - out.pcm.len());
+        let n = samples.len().min(capacity.saturating_sub(out.pcm.len()));
         out.pcm.extend(&samples[..n]);
         link.audio(stream.role)
             .dropped
@@ -115,7 +115,7 @@ impl Duplex {
         let Some(out) = self.output.front_mut() else { return Ok(()) };
         let role = out.stream.role;
         if out.writer.is_none() {
-            let writer = link.assistant_writer(out.stream.format)?;
+            let writer = link.assistant_writer(AssistantMode::VrFullDuplex, out.stream.format)?;
             link.send_command(HostCommand::Assistant(AssistantCommand::Reply))?;
             self.open = true;
             out.writer = Some(writer);
@@ -132,7 +132,7 @@ impl Duplex {
 
 impl Voice {
     pub(super) fn duplex_target(&self, link: &CarManager) -> bool {
-        link.assistant_mode() == AssistantMode::VrFullDuplex && (self.listening() || self.duplex.playing())
+        self.active_assistant_mode(link) == AssistantMode::VrFullDuplex && (self.listening() || self.duplex.playing())
     }
 
     pub(super) fn drive_duplex(&mut self, link: &CarManager) -> AppResult<()> {

@@ -113,6 +113,7 @@
     duplex_ch4_ch5:'CH4 TTS + CH5 MIC', downlink_only:'CH4 TTS 仅下行', muted:'静音'
   };
   const siriLabel = {auto:'自动（跟随车型）',ch5:'CH5 VR 半双工',ch4:'CH5 → CH4 TTS 半双工',ch5_duplex:'CH5 VR 全双工'};
+  const hangupModeLabel = {off:'关闭',borrow:'Borrow（借还）',take:'Take（抢占后释放）'};
   const show = (id, value) => { const node = byId(id); if (node) node.textContent = value == null ? absent : String(value); };
   const json = value => value == null ? '尚无数据' : JSON.stringify(value, null, 2);
   const bool = value => value == null ? absent : value ? '是' : '否';
@@ -258,6 +259,21 @@
     show('debug-mode', value.debug_mode == null ? absent : value.debug_mode ? '开启' : '关闭');
     for (const [id,data] of [['keys',sections.hid],['touch',value.touch],['rings',value.rings],['carlife-raw',value]]) show(id,json(data));
     show('app-logs', value.log_tail ?? '没有可用日志'); show('protocol', value.protocol_tail ?? '详细协议缓存未开启或没有记录');
+    const recovery = sections.main_audio_recovery;
+    if (recovery) {
+      const sourceLabel = recovery.source === 'hangup' ? '自动 (hangup)' : recovery.source === 'manual' ? '手动 (manual)' : (recovery.source ?? absent);
+      const resultLabel = ({ok:'成功 (ok)',skipped:'跳过 (skipped)',error:'失败 (error)'})[recovery.result] || (recovery.result ?? absent);
+      const delayText = recovery.delay_ms == null ? '—' : `${recovery.delay_ms} ms`;
+      const atText = recovery.at_ms == null ? absent : `启动后 ${(recovery.at_ms / 1000).toFixed(1)} 秒`;
+      const ageText = recovery.at_ms != null && value.uptime_ms != null ? `${Math.max(0, Math.floor((value.uptime_ms - recovery.at_ms) / 1000))} 秒前` : absent;
+      show('main-audio-recovery', `${resultLabel} · ${sourceLabel} · ${recovery.mode ?? absent} · 延迟 ${delayText}`);
+      const details = [`返回 main_audio：${recovery.main_audio ?? '—'}`, `${atText}（${ageText}）`];
+      if (recovery.error) details.push(`原因：${recovery.error}`);
+      show('main-audio-recovery-detail', details.join(' · '));
+    } else {
+      show('main-audio-recovery', '尚无记录');
+      show('main-audio-recovery-detail', '尚未执行');
+    }
     if (live) {
       const call = sections.call;
       show('call-active', call ? `${callLabel[call.mode]}（${call.overridden ? '手动' : '自动'}）` : '未在通话');
@@ -293,6 +309,7 @@
   function showSavedConfig(value) {
     show('call-saved', callLabel[value.telephony_mode]);
     show('siri-saved', siriLabel[value.siri_reply_channel]);
+    if (value.hangup_recovery) show('hangup-saved', `${hangupModeLabel[value.hangup_recovery.mode] ?? value.hangup_recovery.mode} · ${value.hangup_recovery.delay_ms} ms`);
     show('persist-dir', value.persist_dir);
     config = value;
   }
@@ -311,9 +328,15 @@
     downlink_only:'仅用 CH4 TTS 播放通话声音，不使用车机麦克风。',
     muted:'不通过 CarLife 播放通话声音或收音。'
   };
+  const hangupHelp = {
+    off:'挂断后不自动执行主音频恢复，适用于非原车 HFP 或无需兼容处理的车型。保存后立即热生效。',
+    borrow:'挂断后等待设定延迟，若无通话且 Siri 空闲，执行 BorrowMainAudio → UnborrowMainAudio。保存后立即热生效。',
+    take:'挂断后等待设定延迟，若无通话且 Siri 空闲，执行 TakeMainAudio → UntakeMainAudio。保存后立即热生效。'
+  };
   function updateAudioFields() {
     show('siri-help', siriHelp[fields.siri_reply_channel.value]);
     show('telephony-help', callHelp[fields.telephony_mode.value]);
+    if (fields['hangup_recovery.mode']) show('hangup-help', hangupHelp[fields['hangup_recovery.mode'].value]);
     const media = fields.telephony_mode.value === 'duplex_ch3_ch5';
     const voice = fields['playback.voice_buffer_ms'].value;
     fields['playback.nav_start_ms'].max = voice;
@@ -344,9 +367,14 @@
       const result = await request('/carlife/api/config',replacement);
       if (result.status === 202) { notice('保存请求已受理，尚未确认完成。','warn'); return; }
       const modeChanged = config.telephony_mode !== result.data.config.telephony_mode;
+      const hangupChanged = config.hangup_recovery?.mode !== result.data.config.hangup_recovery?.mode
+        || config.hangup_recovery?.delay_ms !== result.data.config.hangup_recovery?.delay_ms;
       showSavedConfig(result.data.config);
-      const saved = modeChanged ? '配置已保存。通话模式从下次通话生效。' : '配置已保存。';
-      notice(saved + (result.data.requires_restart ? '请到系统管理页重启主程序，使其他参数生效。' : ''));
+      const parts = ['配置已保存。'];
+      if (modeChanged) parts.push('通话模式从下次通话生效。');
+      if (hangupChanged) parts.push('挂断后主音频恢复已立即热生效。');
+      if (result.data.requires_restart) parts.push('请到系统管理页重启主程序，使其他参数生效。');
+      notice(parts.join(''));
     }
     catch (error) { failure('保存配置失败',error); }
     finally { appBusy = false; gates(); }
@@ -436,11 +464,21 @@
         show('hardware-result','已收到 WAV 文件，请在浏览器下载中保存。');
         return;
       }
-      const path = id === 'hud' ? '/carlife/api/diag/test_hud' : probePath;
-      const result = await request(path,mode ? {mode,probe_id:probeId} : {},{timeout:16000});
+      const defaultSummary = '已收到真实测试结果，请结合原始结果和车机表现判断。';
+      const hardwareActions = {
+        hud: {path: '/carlife/api/diag/test_hud', body: {}, summary: defaultSummary},
+        'recover-main-audio': {path: '/carlife/api/diag/recover_main_audio', body: {mode: 'take'}, summary: '已执行 TakeMainAudio → UntakeMainAudio 恢复 CarPlay 主音频。'},
+        'borrow-main-audio': {path: '/carlife/api/diag/recover_main_audio', body: {mode: 'borrow'}, summary: '已执行 BorrowMainAudio → UnborrowMainAudio 借还 CarPlay 主音频。'},
+      };
+      const action = mode ? undefined : hardwareActions[id] ?? {path: probePath, body: {}, summary: defaultSummary};
+      const result = await request(
+        mode ? probePath : action.path,
+        mode ? {mode,probe_id:probeId} : action.body,
+        {timeout:16000},
+      );
       show('hardware-raw',json(result.data));
       if (result.status === 202) show('hardware-result','测试请求已受理，尚未收到完成结果。');
-      else show('hardware-result',mode ? probeSummary(mode,result.data) : '已收到真实测试结果，请结合原始结果和车机表现判断。');
+      else show('hardware-result',mode ? probeSummary(mode,result.data) : action.summary);
     } catch (error) {
       if (mode && error.status === 409 && await stopRequest) {
         report('停止后音频测试中断',error);

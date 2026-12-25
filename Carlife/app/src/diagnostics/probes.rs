@@ -443,6 +443,16 @@ impl CarManager {
                         }
                         reply.send(result).is_ok()
                     }
+                    DiagnosticAction::RecoverMainAudio { mode, mut reply } => {
+                        let result = tokio::select! {
+                            _ = reply.closed() => Err("CarPlay MainAudio recovery HTTP client disconnected; background recovery continues".into()),
+                            result = self.diagnostic_recover_main_audio(&monitor, mode) => result,
+                        };
+                        if let Err(error) = &result {
+                            monitor.error(&format!("CarPlay MainAudio recovery ({})", mode.as_str()), error);
+                        }
+                        reply.send(result).is_ok()
+                    }
                     DiagnosticAction::DuplexTest { mut reply } => {
                         let result = tokio::select! {
                             _ = reply.closed() => Err("Duplex diagnostic cancelled by HTTP client".into()),
@@ -477,13 +487,30 @@ impl CarManager {
         }
         Ok(())
     }
+    pub(crate) async fn diagnostic_recover_main_audio(
+        &self,
+        monitor: &Monitor,
+        mode: crate::config::MainAudioRecoveryAction,
+    ) -> AppResult<serde_json::Value> {
+        let phone = self.active_carplay_phone()?;
+        let session = self
+            .phone_session(phone)
+            .ok_or_else(|| "当前未连接 CarPlay 会话，无法恢复主音频".to_string())?;
+        let rx = self.0.main_audio_recovery.start_manual(self, session, monitor, mode)?;
+        rx.await
+            .map_err(|_| "CarPlay 会话已断开，主音频恢复被中断".to_string())?
+    }
 }
 
 fn reject_busy(action: DiagnosticAction) {
     use DiagnosticAction::*;
     let error = "已有硬件测试正在运行".into();
     let sent = match action {
-        AudioProbe { reply, .. } | CancelProbe { reply, .. } | DuplexTest { reply } | TestHud { reply } => reply.send(Err(error)).is_ok(),
+        AudioProbe { reply, .. }
+        | CancelProbe { reply, .. }
+        | DuplexTest { reply }
+        | TestHud { reply }
+        | RecoverMainAudio { reply, .. } => reply.send(Err(error)).is_ok(),
         RecordCh5 { reply } => reply.send(Err(error)).is_ok(),
     };
     if !sent {
