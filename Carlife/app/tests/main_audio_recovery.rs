@@ -480,3 +480,60 @@ async fn phone_hangup_wait_cancels_on_siri_call_or_disconnect_without_aborting_i
     assert_eq!(rec["result"], "ok");
     assert_eq!(rec["source"], "hangup");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn manual_recovery_http_disconnect_unblocks_diagnostic_loop_while_background_completes() {
+    let diagnostics = Diagnostics::new();
+    let monitor = Monitor::new(diagnostics.clone());
+    let session = MockSession::new(0);
+    let (link, mut receiver) = car_with_receiver(diagnostics.clone(), session.clone());
+    receiver.on_initial_setup().await.unwrap();
+    receiver.on_record().await.unwrap();
+
+    let (actions_tx, actions_rx) = tokio::sync::mpsc::channel(4);
+    let worker = tokio::spawn(link.clone().diagnostics(actions_rx, monitor));
+
+    let guard = session.gate.lock().await;
+    let (tx1, rx1) = tokio::sync::oneshot::channel();
+    actions_tx
+        .send(crate::web::DiagnosticAction::RecoverMainAudio {
+            mode: MainAudioRecoveryAction::Borrow,
+            reply: tx1,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    drop(rx1);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let (tx2, rx2) = tokio::sync::oneshot::channel();
+    actions_tx
+        .send(crate::web::DiagnosticAction::RecoverMainAudio {
+            mode: MainAudioRecoveryAction::Take,
+            reply: tx2,
+        })
+        .await
+        .unwrap();
+    let err = tokio::time::timeout(Duration::from_millis(200), rx2)
+        .await
+        .expect("diagnostic loop unblocked promptly after HTTP disconnect")
+        .unwrap()
+        .unwrap_err();
+    assert!(err.to_string().contains("已有 CarPlay 主音频恢复正在运行"), "{err}");
+
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while session.take_calls().len() < 2 {
+            session.notify.notified().await;
+        }
+    })
+    .await
+    .expect("background borrow/unborrow completed after HTTP disconnect");
+    wait_for_idle(&link).await;
+    let calls = session.take_calls();
+    assert_eq!(calls[0].transfer_type, ResourceTransferType::Borrow);
+    assert_eq!(calls[1].transfer_type, ResourceTransferType::Unborrow);
+
+    drop(actions_tx);
+    worker.await.unwrap().unwrap();
+}

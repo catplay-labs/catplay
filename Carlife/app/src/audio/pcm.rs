@@ -59,8 +59,8 @@ impl CarManager {
             self.config().ch4_sample_rate,
         )
     }
-    pub(super) fn assistant_writer(&self, input: PcmFormat) -> Result<AssistantWriter, PcmError> {
-        let role = match self.assistant_mode() {
+    pub(super) fn assistant_writer(&self, mode: AssistantMode, input: PcmFormat) -> Result<AssistantWriter, PcmError> {
+        let role = match mode {
             AssistantMode::TtsHalfDuplex => PcmRole::Voice,
             AssistantMode::VrHalfDuplex | AssistantMode::VrFullDuplex => PcmRole::Vr,
         };

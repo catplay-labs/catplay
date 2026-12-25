@@ -1,5 +1,9 @@
 //! Coordinates hangup-triggered and manual CarPlay MainAudio recovery.
 //!
+//! Lock order: `arbiter.voice() -> main_audio_recovery.inner`.
+//! `inner` must never lock `arbiter.voice()`, and `handle.abort()`,
+//! `spawn_rpc()`, `timeline()`, and `record_status()` always run outside both locks.
+//!
 //! Only a waiting hangup timer may be aborted. Once an acquire RPC starts
 //! (`State::InFlight`), it runs on a detached task until its paired release
 //! finishes and an RAII guard returns the slot to `State::Idle`.
@@ -26,6 +30,26 @@ struct WaitingMeta {
     diagnostics: Arc<Diagnostics>,
 }
 
+pub(crate) struct CancelledWait {
+    meta: WaitingMeta,
+    handle: JoinHandle<()>,
+}
+
+impl CancelledWait {
+    pub(crate) fn finish(self, reason: &'static str) {
+        self.handle.abort();
+        record_status(
+            &self.meta.diagnostics,
+            self.meta.source,
+            self.meta.mode,
+            self.meta.delay_ms,
+            "skipped",
+            None,
+            Some(reason),
+        );
+    }
+}
+
 enum State {
     Idle,
     Waiting {
@@ -39,6 +63,12 @@ enum State {
 struct Inner {
     next_id: u64,
     state: State,
+}
+
+enum StartDecision {
+    Skip(&'static str),
+    Immediate,
+    Waiting,
 }
 
 enum WaitDecision {
@@ -89,25 +119,26 @@ impl Drop for InFlightGuard {
 }
 
 impl MainAudioRecovery {
-    pub(crate) fn cancel_waiting(&self, phone: Option<u64>, reason: &'static str) {
-        let cancelled = {
-            let mut inner = self.inner.lock().expect("main audio recovery mutex poisoned");
-            let matches = matches!(
-                &inner.state,
-                State::Waiting { meta, .. } if phone.is_none_or(|target| meta.phone == target)
-            );
-            if matches {
-                match std::mem::replace(&mut inner.state, State::Idle) {
-                    State::Waiting { meta, handle, .. } => Some((meta, handle)),
-                    _ => unreachable!(),
-                }
-            } else {
-                None
+    /// Removes a matching waiting timer while the caller may already hold `arbiter.voice()`.
+    pub(crate) fn take_waiting_locked(&self, phone: Option<u64>) -> Option<CancelledWait> {
+        let mut inner = self.inner.lock().expect("main audio recovery mutex poisoned");
+        let matches = matches!(
+            &inner.state,
+            State::Waiting { meta, .. } if phone.is_none_or(|target| meta.phone == target)
+        );
+        if matches {
+            match std::mem::replace(&mut inner.state, State::Idle) {
+                State::Waiting { meta, handle, .. } => Some(CancelledWait { meta, handle }),
+                _ => unreachable!(),
             }
-        };
-        if let Some((meta, handle)) = cancelled {
-            handle.abort();
-            record_status(&meta.diagnostics, meta.source, meta.mode, meta.delay_ms, "skipped", None, Some(reason));
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn cancel_waiting(&self, phone: Option<u64>, reason: &'static str) {
+        if let Some(cancelled) = self.take_waiting_locked(phone) {
+            cancelled.finish(reason);
         }
     }
 
@@ -124,22 +155,13 @@ impl MainAudioRecovery {
                 return Err("已有 CarPlay 主音频恢复正在运行".into());
             }
             match std::mem::replace(&mut inner.state, State::InFlight) {
-                State::Waiting { meta, handle, .. } => Some((meta, handle)),
+                State::Waiting { meta, handle, .. } => Some(CancelledWait { meta, handle }),
                 State::Idle => None,
                 State::InFlight => unreachable!(),
             }
         };
-        if let Some((meta, handle)) = replaced {
-            handle.abort();
-            record_status(
-                &meta.diagnostics,
-                meta.source,
-                meta.mode,
-                meta.delay_ms,
-                "skipped",
-                None,
-                Some("superseded by manual recovery"),
-            );
+        if let Some(cancelled) = replaced {
+            cancelled.finish("superseded by manual recovery");
         }
         monitor.diagnostics().timeline("app", "main_audio.recovery", || {
             json!({"source":"manual","mode":action.as_str(),"delay_ms":Value::Null,"step":"scheduled"})
@@ -163,99 +185,99 @@ impl MainAudioRecovery {
             );
             return;
         };
-        if !link.can_auto_recover_main_audio(phone) {
-            record_status(
-                monitor.diagnostics(),
-                "hangup",
-                cfg.mode,
-                Some(cfg.delay_ms),
-                "skipped",
-                None,
-                Some("speech or call still active"),
-            );
-            return;
-        }
-        // When delay_ms == 0, changeModes runs concurrently with the modesChanged 200 OK; the default 1000 ms avoids that race.
-        let mut inner = self.inner.lock().expect("main audio recovery mutex poisoned");
-        if !matches!(inner.state, State::Idle) {
-            drop(inner);
-            record_status(
-                monitor.diagnostics(),
-                "hangup",
-                cfg.mode,
-                Some(cfg.delay_ms),
-                "skipped",
-                None,
-                Some("已有 CarPlay 主音频恢复正在运行"),
-            );
-            return;
-        }
-        if cfg.delay_ms == 0 {
-            inner.state = State::InFlight;
-            drop(inner);
-            monitor.diagnostics().timeline("app", "main_audio.recovery", || {
-                json!({"source":"hangup","mode":action.as_str(),"delay_ms":cfg.delay_ms,"step":"scheduled"})
-            });
-            spawn_rpc(link.clone(), session, monitor.clone(), action, "hangup", Some(cfg.delay_ms), None);
-            return;
-        }
-        inner.next_id += 1;
-        let id = inner.next_id;
-        let diagnostics = monitor.diagnostics().clone();
-        let meta = WaitingMeta {
-            phone,
-            source: "hangup",
-            mode: cfg.mode,
-            delay_ms: Some(cfg.delay_ms),
-            diagnostics: diagnostics.clone(),
-        };
-        let wait_link = link.clone();
-        let wait_monitor = monitor.clone();
         let delay_ms = cfg.delay_ms;
-        diagnostics.timeline("app", "main_audio.recovery", || {
-            json!({"source":"hangup","mode":action.as_str(),"delay_ms":delay_ms,"step":"scheduled"})
-        });
-        let handle = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(delay_ms.into())).await;
-            // Re-check gates before locking inner so main_audio_recovery and arbiter.voice() never nest.
-            let allowed = wait_link.can_auto_recover_main_audio(phone);
-            let decision = {
-                let mut inner = wait_link
-                    .0
-                    .main_audio_recovery
-                    .inner
-                    .lock()
-                    .expect("main audio recovery mutex poisoned");
-                let is_mine = matches!(&inner.state, State::Waiting { id: active_id, .. } if *active_id == id);
-                if !is_mine {
-                    WaitDecision::Cancelled
-                } else if allowed {
-                    inner.state = State::InFlight;
-                    WaitDecision::Start
-                } else {
-                    inner.state = State::Idle;
-                    WaitDecision::Skip
-                }
-            };
-            match decision {
-                WaitDecision::Start => {
-                    spawn_rpc(wait_link, session, wait_monitor, action, "hangup", Some(delay_ms), None);
-                }
-                WaitDecision::Skip => {
-                    record_status(
-                        wait_monitor.diagnostics(),
-                        "hangup",
-                        cfg.mode,
-                        Some(delay_ms),
-                        "skipped",
-                        None,
-                        Some("speech or call still active"),
-                    );
-                }
-                WaitDecision::Cancelled => {}
+        // Hold arbiter.voice() across gate check and Waiting/InFlight transition (voice -> inner).
+        // When delay_ms == 0, changeModes runs concurrently with the modesChanged 200 OK; the default 1000 ms avoids that race.
+        let decision = link.with_auto_recovery_gate(phone, |allowed| {
+            if !allowed {
+                return StartDecision::Skip("speech or call still active");
             }
+            let mut inner = self.inner.lock().expect("main audio recovery mutex poisoned");
+            if !matches!(inner.state, State::Idle) {
+                return StartDecision::Skip("已有 CarPlay 主音频恢复正在运行");
+            }
+            if delay_ms == 0 {
+                inner.state = State::InFlight;
+                return StartDecision::Immediate;
+            }
+            inner.next_id += 1;
+            let id = inner.next_id;
+            let diagnostics = monitor.diagnostics().clone();
+            let meta = WaitingMeta {
+                phone,
+                source: "hangup",
+                mode: cfg.mode,
+                delay_ms: Some(delay_ms),
+                diagnostics,
+            };
+            let wait_link = link.clone();
+            let wait_session = session.clone();
+            let wait_monitor = monitor.clone();
+            let handle = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms.into())).await;
+                let decision = wait_link.with_auto_recovery_gate(phone, |allowed| {
+                    let mut inner = wait_link
+                        .0
+                        .main_audio_recovery
+                        .inner
+                        .lock()
+                        .expect("main audio recovery mutex poisoned");
+                    let is_mine = matches!(&inner.state, State::Waiting { id: active_id, .. } if *active_id == id);
+                    if !is_mine {
+                        WaitDecision::Cancelled
+                    } else if allowed {
+                        inner.state = State::InFlight;
+                        WaitDecision::Start
+                    } else {
+                        inner.state = State::Idle;
+                        WaitDecision::Skip
+                    }
+                });
+                match decision {
+                    WaitDecision::Start => {
+                        spawn_rpc(wait_link, wait_session, wait_monitor, action, "hangup", Some(delay_ms), None);
+                    }
+                    WaitDecision::Skip => {
+                        record_status(
+                            wait_monitor.diagnostics(),
+                            "hangup",
+                            cfg.mode,
+                            Some(delay_ms),
+                            "skipped",
+                            None,
+                            Some("speech or call still active"),
+                        );
+                    }
+                    WaitDecision::Cancelled => {}
+                }
+            });
+            inner.state = State::Waiting { id, meta, handle };
+            StartDecision::Waiting
         });
-        inner.state = State::Waiting { id, meta, handle };
+        match decision {
+            StartDecision::Skip(reason) => {
+                record_status(
+                    monitor.diagnostics(),
+                    "hangup",
+                    cfg.mode,
+                    Some(delay_ms),
+                    "skipped",
+                    None,
+                    Some(reason),
+                );
+            }
+            StartDecision::Immediate => {
+                monitor.diagnostics().timeline("app", "main_audio.recovery", || {
+                    json!({"source":"hangup","mode":action.as_str(),"delay_ms":delay_ms,"step":"scheduled"})
+                });
+                spawn_rpc(link.clone(), session, monitor.clone(), action, "hangup", Some(delay_ms), None);
+            }
+            StartDecision::Waiting => {
+                monitor.diagnostics().timeline("app", "main_audio.recovery", || {
+                    json!({"source":"hangup","mode":action.as_str(),"delay_ms":delay_ms,"step":"scheduled"})
+                });
+            }
+        }
     }
 
     #[cfg(test)]
@@ -273,10 +295,7 @@ fn spawn_rpc(
     delay_ms: Option<u32>,
     reply: Option<oneshot::Sender<AppResult<Value>>>,
 ) {
-    let mode_cfg = match action {
-        MainAudioRecoveryAction::Borrow => HangupRecoveryMode::Borrow,
-        MainAudioRecoveryAction::Take => HangupRecoveryMode::Take,
-    };
+    let mode_cfg = HangupRecoveryMode::from(action);
     tokio::spawn(async move {
         let guard = InFlightGuard(link);
         let result = super::rx_bridge::recover_main_audio(session, &monitor, action, source).await;

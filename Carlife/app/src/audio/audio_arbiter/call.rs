@@ -116,7 +116,7 @@ impl Voice {
             let window = (playback.telephony_start_ms + 20).max(playback.voice_buffer_ms);
             let capacity = stream.format.bytes_for_ms(window as usize) / 2;
             player.consume(false, |samples| {
-                let n = samples.len().min(capacity - out.pcm.len());
+                let n = samples.len().min(capacity.saturating_sub(out.pcm.len()));
                 out.pcm.extend(&samples[..n]);
                 link.audio(Role::Telephony)
                     .dropped
@@ -360,7 +360,7 @@ impl Output {
         let size = output.bytes_for_ms(20) / 2;
         link.audio(Role::Telephony)
             .padded
-            .fetch_add((size - samples.len()) as u64, Ordering::Relaxed);
+            .fetch_add(size.saturating_sub(samples.len()) as u64, Ordering::Relaxed);
         samples.resize(size, 0);
         Ok(samples.into_iter().flat_map(i16::to_le_bytes).collect())
     }

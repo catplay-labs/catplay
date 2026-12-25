@@ -56,6 +56,15 @@ impl MainAudioRecoveryAction {
     }
 }
 
+impl From<MainAudioRecoveryAction> for HangupRecoveryMode {
+    fn from(action: MainAudioRecoveryAction) -> Self {
+        match action {
+            MainAudioRecoveryAction::Borrow => Self::Borrow,
+            MainAudioRecoveryAction::Take => Self::Take,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HangupRecoveryMode {
@@ -198,7 +207,7 @@ impl PlaybackConfig {
             return Err("playback startup delay exceeds 600 ms for CH3 or voice_buffer_ms for voice".into());
         }
         if !(128..=320).contains(&self.mic_buffer_ms) {
-            return Err("playback mic_buffer_ms must be128–320ms to retain a complete4096-byte Ch5 packet".into());
+            return Err("playback mic_buffer_ms must be 128–320ms to retain a complete 4096-byte Ch5 packet".into());
         }
         if !(15..=30).contains(&self.max_video_fps) {
             return Err("playback max_video_fps must be 15–30".into());

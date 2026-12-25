@@ -443,8 +443,11 @@ impl CarManager {
                         }
                         reply.send(result).is_ok()
                     }
-                    DiagnosticAction::RecoverMainAudio { mode, reply } => {
-                        let result = self.diagnostic_recover_main_audio(&monitor, mode).await;
+                    DiagnosticAction::RecoverMainAudio { mode, mut reply } => {
+                        let result = tokio::select! {
+                            _ = reply.closed() => Err("CarPlay MainAudio recovery HTTP client disconnected; background recovery continues".into()),
+                            result = self.diagnostic_recover_main_audio(&monitor, mode) => result,
+                        };
                         if let Err(error) = &result {
                             monitor.error(&format!("CarPlay MainAudio recovery ({})", mode.as_str()), error);
                         }

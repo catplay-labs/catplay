@@ -247,6 +247,87 @@ async fn late_honda_identification_does_not_switch_an_open_siri_turn() {
     h.peer.expect(id::VR_STOP).await;
 }
 #[tokio::test]
+async fn auto_channel_freezes_ch4_turn_when_honda_identifies_mid_turn() {
+    let link = CarManager::new(Config {
+        ch4_sample_rate: 24000,
+        ..Config::default()
+    });
+    let mut peer = Peer::new(&link).await;
+    peer.send(id::HU_PROTOCOL_VERSION, &[8, 2, 16, 0]).await;
+    peer.expect(id::MD_INFO).await;
+    peer.send(id::HU_VIDEO_ENCODER_INIT, &[8, 128, 10, 16, 208, 5, 24, 30])
+        .await;
+    peer.expect(id::VIDEO_ENCODER_INIT_DONE).await;
+    link.record_phone(1);
+    let mut h = Hu { link, peer };
+    assert_eq!(h.link.assistant_mode(), AssistantMode::TtsHalfDuplex);
+    h.listen(5).await;
+
+    h.peer.send(id::HU_STATISTIC_INFO, b"\x22\x0820772104").await;
+    h.peer.expect(id::MD_AUTHEN_RESULT).await;
+    assert_eq!(h.link.assistant_mode(), AssistantMode::VrHalfDuplex);
+
+    // The active turn stays on Ch4 TtsHalfDuplex even though the global mode flipped to VrHalfDuplex.
+    h.mode(Speaking);
+    h.link.push_speech(5, &[131; 320]);
+    h.link.stop_speech(5, true);
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+    h.peer.expect(id::MODULE_STATUS).await;
+    h.drive();
+    let init = h.peer.expect(id::NAVI_TTS_INIT).await;
+    assert!(!init.body.is_empty());
+    h.peer.expect(id::NAVI_TTS_DATA).await;
+    assert!(h.link.arbiter().voice().ch4_finished);
+    siri_ch4_tail::next_tts(&mut h, id::NAVI_TTS_END).await;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while h.link.arbiter().voice().turn_mode.is_some() {
+            h.link.arbiter().changed().await;
+        }
+    })
+    .await
+    .expect("turn_mode cleared after Ch4 Finish");
+
+    // The next turn adopts VrHalfDuplex.
+    h.listen(5).await;
+    h.reply().await;
+}
+#[tokio::test]
+async fn auto_channel_freezes_ch5_turn_when_channel_switches_to_generic_mid_turn() {
+    let mut h = Hu::configured(Config::default()).await;
+    assert_eq!(h.link.assistant_mode(), AssistantMode::VrHalfDuplex);
+    h.listen(5).await;
+
+    h.peer.send(id::HU_STATISTIC_INFO, b"\x22\x0820062100").await;
+    h.peer.expect(id::MD_AUTHEN_RESULT).await;
+    assert_eq!(h.link.assistant_mode(), AssistantMode::TtsHalfDuplex);
+
+    // The active turn stays on Ch5 VrHalfDuplex and sends Reply (not ReplyAt).
+    h.reply().await;
+    h.mode(SpeechMode::None);
+    h.drive();
+    h.expect_vr_release().await;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while h.link.arbiter().voice().turn_mode.is_some() {
+            h.link.arbiter().changed().await;
+        }
+    })
+    .await
+    .expect("turn_mode cleared after Ch5 End");
+
+    // The next turn adopts TtsHalfDuplex.
+    h.listen(5).await;
+    h.mode(Speaking);
+    h.link.push_speech(5, &[131; 320]);
+    h.link.stop_speech(5, true);
+    h.drive();
+    h.peer.expect(id::MIC_RECORD_END).await;
+    h.peer.expect(id::MODULE_STATUS).await;
+    h.drive();
+    h.peer.expect(id::NAVI_TTS_INIT).await;
+    h.peer.expect(id::NAVI_TTS_DATA).await;
+}
+#[tokio::test]
 async fn honda_siri_keeps_its_turn_when_the_same_channel_is_reported_again() {
     let mut h = Hu::configured(ch5_config()).await;
     h.listen(5).await;
