@@ -29,6 +29,7 @@ fn state(directory: &Directory) -> Arc<WebState> {
     let (actions, _) = mpsc::channel(1);
     Arc::new(WebState {
         next_call: watch::Sender::new(TelephonyMode::default()),
+        next_hangup_recovery: watch::Sender::new(HangupRecoveryConfig::default()),
         applied_config: Config::default(),
         config: Arc::new(RwLock::new(Config::default())),
         config_path: directory.0.join("config.toml"),

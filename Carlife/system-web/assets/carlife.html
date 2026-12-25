@@ -16,6 +16,12 @@
 <label>Siri 音频<select data-path="siri_reply_channel" aria-describedby="siri-help" required><option value="auto">自动（跟随车型）</option><option value="ch5">CH5 VR 半双工</option><option value="ch4">CH5 → CH4 TTS 半双工</option><option value="ch5_duplex">CH5 VR 全双工</option></select></label>
 <p id="siri-help" class="hint"></p>
 <p>已保存：<strong id="siri-saved">尚未读取</strong> · 当前生效：<strong id="siri-applied">尚未读取</strong></p>
+<div class="fields spaced">
+<label>挂断后主音频恢复<select data-path="hangup_recovery.mode" aria-describedby="hangup-help" required><option value="off">关闭</option><option value="borrow">Borrow（借还）</option><option value="take">Take（抢占后释放）</option></select></label>
+<label>挂断恢复延迟（ms）<input data-path="hangup_recovery.delay_ms" type="number" min="0" max="5000" step="1" required></label>
+</div>
+<p id="hangup-help" class="hint"></p>
+<p>已保存：<strong id="hangup-saved">尚未读取</strong></p>
 <details class="spaced"><summary>高级音频参数与 USB / TCP 联调</summary>
 <label>蓝牙覆盖 MAC（留空自动使用本机蓝牙）<input data-path="oem_bt_mac" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" spellcheck="false"></label>
 <p class="hint">警告：使用原车蓝牙 HFP 通话时，请留空，不要填入车机原车蓝牙 MAC。</p>
@@ -41,12 +47,13 @@
 <p class="hint">向 iPhone 上报的音频环路延迟（ms）</p><p class="hint">用于协议时序；媒体输出至少上报音乐解码后的起播等待，额外的输出设备延迟可在此计入。</p><div id="latencies" class="latencies"><span>音频角色</span><span>输入</span><span>输出</span></div>
 <p class="hint">配对存储位置（只读）：<span id="persist-dir">尚未读取</span></p></details>
 <div class="actions"><button id="save-config" data-app type="submit" disabled>保存 CarLife 配置</button></div></fieldset></form>
-<p id="config-state" class="hint">正在读取配置…</p><p class="hint">通话模式保存后从下次通话生效。其他音频设置请到<a href="/system/">系统管理</a>重启主程序后生效。设备名称、网络与恢复设置由系统管理。</p></section>
+<p id="config-state" class="hint">正在读取配置…</p><p class="hint">通话模式保存后从下次通话生效，挂断后主音频恢复配置保存后立即热生效。其他音频设置请到<a href="/system/">系统管理</a>重启主程序后生效。设备名称、网络与恢复设置由系统管理。</p></section>
 <section class="card"><h2>首次上车与异常采集</h2><p class="hint">请停车操作。先到日志诊断页开始临时采集，依次测试音乐与导航、屏幕与方向盘按键、日夜模式、倒车后恢复、Siri 和通话，再标记异常并下载系统诊断包。</p><div class="actions"><a class="button" href="/system/diagnostics/">打开日志诊断</a><a class="button secondary" href="/system/">管理主程序</a></div></section>
 <details><summary>按键与触控</summary><p class="hint">主程序调试模式：<span id="debug-mode">尚未读取</span>。要记录新事件，请到<a href="/system/diagnostics/">日志诊断</a>开始详细采集。停止后仍可能显示上次采集的数据。</p><h3>最近按键 / HID</h3><pre id="keys">尚未读取</pre><h3>触控</h3><pre id="touch">尚未读取</pre></details>
 <section class="card"><h2>真实硬件测试</h2>
 <p class="hint">请停车并调低音量，连接 CarLife 后每次只运行一项。使用麦克风前请告知车内人员。</p>
 <div class="actions"><button id="duplex" data-hardware data-app disabled>CH4 / CH5 双向测试</button><button id="hud" class="secondary" data-hardware data-app disabled>发送 HUD 测试</button><button id="record" class="secondary" data-hardware data-app disabled>录制 5 秒 CH5 WAV</button><button id="recover-main-audio" class="secondary" data-hardware data-app disabled>恢复主音频 (Take)</button><button id="borrow-main-audio" class="secondary" data-hardware data-app disabled>借还主音频 (Borrow)</button></div>
+<dl class="spaced"><dt>最近主音频恢复</dt><dd id="main-audio-recovery">尚无记录</dd><dt>恢复详情</dt><dd id="main-audio-recovery-detail">尚未执行</dd></dl>
 <h3 class="spaced">CH3 媒体与 CH5 收音</h3>
 <p class="hint">请先暂停音乐。测试时请持续对着车机麦克风说话，留意能否听到 3 秒测试音。请保持页面打开，离开页面不会停止测试。</p>
 <div class="actions">

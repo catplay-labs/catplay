@@ -24,6 +24,8 @@ fn defaults_example_and_latency_units_match_contract() {
     assert_eq!(config.ch4_sample_rate, 16000);
     assert_eq!(config.telephony_mode, TelephonyMode::Auto);
     assert_eq!(config.siri_reply_channel, SiriReplyChannel::Auto);
+    assert_eq!(config.hangup_recovery.mode, HangupRecoveryMode::Borrow);
+    assert_eq!(config.hangup_recovery.delay_ms, 1000);
     assert_eq!(serde_json::to_value(&config).unwrap().get("debug_mode"), None);
     let example: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
     assert!(example == config);
@@ -291,4 +293,35 @@ fn network_requests_require_system_apply_and_do_not_claim_app_restart() {
     assert!(!desired.network_requires_system_apply(&desired));
     desired.siri_reply_channel = SiriReplyChannel::Ch4;
     assert!(desired.restart_required_from(&applied));
+}
+
+#[test]
+fn hangup_recovery_defaults_validates_and_hot_reloads() {
+    let legacy_toml: Config = toml::from_str("telephony_mode = 'auto'\n").unwrap();
+    assert_eq!(legacy_toml.hangup_recovery, HangupRecoveryConfig::default());
+    let legacy_json: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy_json.hangup_recovery.mode, HangupRecoveryMode::Borrow);
+    assert_eq!(legacy_json.hangup_recovery.delay_ms, 1000);
+    assert!(toml::from_str::<Config>("[hangup_recovery]\nunknown = 1\n").is_err());
+
+    let applied = Config::default();
+    for (name, mode) in [
+        ("off", HangupRecoveryMode::Off),
+        ("borrow", HangupRecoveryMode::Borrow),
+        ("take", HangupRecoveryMode::Take),
+    ] {
+        for delay_ms in [0, 1000, 5000] {
+            let mut next = applied.clone();
+            next.hangup_recovery = HangupRecoveryConfig { mode, delay_ms };
+            next.validate(true).unwrap();
+            assert!(!next.restart_required_from(&applied));
+            let text = toml::to_string(&next).unwrap();
+            assert!(text.contains(&format!("mode = \"{name}\"")));
+            assert!(toml::from_str::<Config>(&text).unwrap() == next);
+        }
+    }
+
+    let mut invalid = applied;
+    invalid.hangup_recovery.delay_ms = 5001;
+    assert!(invalid.validate(true).is_err());
 }

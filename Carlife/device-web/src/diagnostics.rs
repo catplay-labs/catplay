@@ -333,6 +333,9 @@ impl Diagnostics {
             }),
         })
     }
+    pub fn uptime_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
     pub fn debug_enabled(&self) -> bool {
         self.inner.lock().expect("diagnostic mutex poisoned").debug
     }

@@ -257,6 +257,10 @@ async fn phone_hangup_immediately_borrows_once_when_speech_is_idle() {
     diagnostics.set_debug(true);
     let session = MockSession::new(0);
     let (link, mut receiver) = car_with_receiver(diagnostics.clone(), session.clone());
+    link.0.next_hangup_recovery.send_replace(crate::config::HangupRecoveryConfig {
+        mode: crate::config::HangupRecoveryMode::Borrow,
+        delay_ms: 0,
+    });
     receiver.on_initial_setup().await.unwrap();
     receiver.on_record().await.unwrap();
 
@@ -379,6 +383,10 @@ async fn manual_take_and_borrow_recovery_are_serialized_and_complete_after_http_
     let monitor = Monitor::new(diagnostics.clone());
     let session = MockSession::new(0);
     let (link, mut receiver) = car_with_receiver(diagnostics.clone(), session.clone());
+    link.0.next_hangup_recovery.send_replace(crate::config::HangupRecoveryConfig {
+        mode: crate::config::HangupRecoveryMode::Borrow,
+        delay_ms: 0,
+    });
     receiver.on_initial_setup().await.unwrap();
     receiver.on_record().await.unwrap();
 
@@ -418,6 +426,10 @@ async fn recovery_logs_errors_with_context_for_borrow_and_take() {
     let monitor = Monitor::new(diagnostics.clone());
     let session = MockSession::new(1);
     let (link, mut receiver) = car_with_receiver(diagnostics.clone(), session.clone());
+    link.0.next_hangup_recovery.send_replace(crate::config::HangupRecoveryConfig {
+        mode: crate::config::HangupRecoveryMode::Borrow,
+        delay_ms: 0,
+    });
     receiver.on_initial_setup().await.unwrap();
     receiver.on_record().await.unwrap();
 
@@ -435,4 +447,146 @@ async fn recovery_logs_errors_with_context_for_borrow_and_take() {
     assert!(err.to_string().contains("UntakeMainAudio"), "{err}");
     let log_text = diagnostics.export()["log"]["text"].as_str().unwrap_or("").to_string();
     assert!(log_text.contains("UntakeMainAudio MainAudio (manual)"), "{log_text}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phone_hangup_modes_off_borrow_take_and_hot_reload() {
+    use crate::config::{HangupRecoveryConfig, HangupRecoveryMode};
+    use catplay_carplay::modes::ResourceTransferType;
+
+    let diagnostics = Diagnostics::new();
+    let session = MockSession::new(0);
+    let (link, mut receiver) = car_with_receiver(diagnostics.clone(), session.clone());
+    receiver.on_initial_setup().await.unwrap();
+    receiver.on_record().await.unwrap();
+
+    // 1. Off skips hangup recovery and records status.
+    link.0.next_hangup_recovery.send_replace(HangupRecoveryConfig {
+        mode: HangupRecoveryMode::Off,
+        delay_ms: 500,
+    });
+    receiver.on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None)).await;
+    receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None)).await;
+    tokio::task::yield_now().await;
+    assert!(session.take_calls().is_empty());
+    let rec = diagnostics.status()["sections"]["main_audio_recovery"].clone();
+    assert_eq!(rec["source"], "hangup");
+    assert_eq!(rec["mode"], "off");
+    assert_eq!(rec["delay_ms"], 500);
+    assert_eq!(rec["result"], "skipped");
+
+    // 2. Hot-reload to Take (0 ms) sends Take -> Untake immediately.
+    link.0.next_hangup_recovery.send_replace(HangupRecoveryConfig {
+        mode: HangupRecoveryMode::Take,
+        delay_ms: 0,
+    });
+    receiver.on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None)).await;
+    receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None)).await;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while session.take_calls().len() < 2 {
+            session.notify.notified().await;
+        }
+    })
+    .await
+    .expect("Take -> Untake completed");
+    let calls = session.take_calls();
+    assert_eq!(calls[0].transfer_type, ResourceTransferType::Take);
+    assert_eq!(calls[1].transfer_type, ResourceTransferType::Untake);
+    let rec = diagnostics.status()["sections"]["main_audio_recovery"].clone();
+    assert_eq!(rec["source"], "hangup");
+    assert_eq!(rec["mode"], "take");
+    assert_eq!(rec["delay_ms"], 0);
+    assert_eq!(rec["result"], "ok");
+    assert_eq!(rec["main_audio"], "ControllerHas");
+
+    // 3. Hot-reload to Borrow (25 ms) delays before sending Borrow -> Unborrow.
+    link.0.next_hangup_recovery.send_replace(HangupRecoveryConfig {
+        mode: HangupRecoveryMode::Borrow,
+        delay_ms: 25,
+    });
+    receiver.on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None)).await;
+    let started = std::time::Instant::now();
+    receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None)).await;
+    assert_eq!(session.take_calls().len(), 2, "Borrow must wait for delay_ms");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while session.take_calls().len() < 4 {
+            session.notify.notified().await;
+        }
+    })
+    .await
+    .expect("Borrow -> Unborrow completed after delay");
+    assert!(started.elapsed() >= Duration::from_millis(20));
+    let calls = session.take_calls();
+    assert_eq!(calls[2].transfer_type, ResourceTransferType::Borrow);
+    assert_eq!(calls[3].transfer_type, ResourceTransferType::Unborrow);
+    let rec = diagnostics.status()["sections"]["main_audio_recovery"].clone();
+    assert_eq!(rec["mode"], "borrow");
+    assert_eq!(rec["delay_ms"], 25);
+    assert_eq!(rec["result"], "ok");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phone_hangup_wait_cancels_on_siri_call_or_disconnect_without_aborting_in_flight() {
+    use crate::config::{HangupRecoveryConfig, HangupRecoveryMode};
+    use catplay_carplay::modes::ResourceTransferType;
+
+    let diagnostics = Diagnostics::new();
+    let session = MockSession::new(0);
+    let (link, mut receiver) = car_with_receiver(diagnostics.clone(), session.clone());
+    link.0.next_hangup_recovery.send_replace(HangupRecoveryConfig {
+        mode: HangupRecoveryMode::Borrow,
+        delay_ms: 150,
+    });
+    receiver.on_initial_setup().await.unwrap();
+    receiver.on_record().await.unwrap();
+
+    // 1. Siri starting during wait cancels timer immediately.
+    receiver.on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None)).await;
+    receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::Controller, SpeechMode::Speaking)).await;
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    assert!(session.take_calls().is_empty(), "Siri during wait must cancel Borrow");
+    let rec = diagnostics.status()["sections"]["main_audio_recovery"].clone();
+    assert_eq!(rec["result"], "skipped");
+    assert_eq!(rec["error"], "speech active");
+    receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None)).await;
+
+    // 2. New call during wait cancels timer immediately.
+    receiver.on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None)).await;
+    receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    receiver.on_modes(&mode_state(EntityEnum::Controller, EntityEnum::None, SpeechMode::None)).await;
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    assert!(session.take_calls().is_empty(), "New call during wait must cancel Borrow");
+    let rec = diagnostics.status()["sections"]["main_audio_recovery"].clone();
+    assert_eq!(rec["result"], "skipped");
+    assert_eq!(rec["error"], "call active");
+
+    // 3. In-flight Borrow -> Unborrow is NEVER aborted by new call, Siri, or release_phone.
+    let phone = link.0.video_source.lock().unwrap().owner.expect("active phone owner");
+    link.0.next_hangup_recovery.send_replace(HangupRecoveryConfig {
+        mode: HangupRecoveryMode::Borrow,
+        delay_ms: 20,
+    });
+    let guard = session.gate.lock().await;
+    receiver.on_modes(&mode_state(EntityEnum::None, EntityEnum::None, SpeechMode::None)).await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    // Now past delay_ms: recovery is in flight waiting on session.gate.
+    receiver.on_modes(&mode_state(EntityEnum::Controller, EntityEnum::Controller, SpeechMode::Speaking)).await;
+    link.release_phone(phone);
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while session.take_calls().len() < 2 {
+            session.notify.notified().await;
+        }
+    })
+    .await
+    .expect("in-flight Borrow -> Unborrow must finish despite call/Siri/release_phone");
+    let calls = session.take_calls();
+    assert_eq!(calls[0].transfer_type, ResourceTransferType::Borrow);
+    assert_eq!(calls[1].transfer_type, ResourceTransferType::Unborrow);
+    let rec = diagnostics.status()["sections"]["main_audio_recovery"].clone();
+    assert_eq!(rec["result"], "ok");
+    assert_eq!(rec["source"], "hangup");
 }

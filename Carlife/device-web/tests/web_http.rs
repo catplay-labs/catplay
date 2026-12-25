@@ -31,6 +31,7 @@ fn state(path: PathBuf) -> (Arc<WebState>, mpsc::Receiver<DiagnosticAction>, Arc
     (
         Arc::new(WebState {
             next_call: watch::Sender::new(TelephonyMode::default()),
+            next_hangup_recovery: watch::Sender::new(HangupRecoveryConfig::default()),
             applied_config: Config::default(),
             config: Arc::new(RwLock::new(Config::default())),
             config_path: path,
@@ -292,7 +293,7 @@ async fn only_saved_call_modes_are_published_without_restarting() {
         let response = exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await;
         assert_eq!(status(&response), 200);
         assert_eq!(value(&response)["requires_restart"], false);
-        assert_eq!(value(&response)["live_fields"], json!(["telephony_mode"]));
+        assert_eq!(value(&response)["live_fields"], json!(["telephony_mode", "hangup_recovery"]));
         assert_eq!(*server.next_call.borrow(), mode);
         assert_eq!(server.applied_config.telephony_mode, TelephonyMode::Auto);
     }
@@ -303,6 +304,36 @@ async fn only_saved_call_modes_are_published_without_restarting() {
         400
     );
     assert_eq!(*server.next_call.borrow(), TelephonyMode::Auto);
+}
+
+#[tokio::test]
+async fn hangup_recovery_persists_validates_and_hot_reloads_without_restart() {
+    let dir = TempDir::new();
+    let path = dir.0.join("config.toml");
+    let (server, _, _) = state(path.clone());
+    let mut desired = serde_json::to_value(Config::default()).unwrap();
+    for (mode, delay_ms) in [("off", 0), ("take", 2500), ("borrow", 5000)] {
+        desired["hangup_recovery"] = json!({"mode": mode, "delay_ms": delay_ms});
+        let response = exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await;
+        assert_eq!(status(&response), 200);
+        let body = value(&response);
+        assert_eq!(body["requires_restart"], false);
+        assert_eq!(body["live_fields"], json!(["telephony_mode", "hangup_recovery"]));
+        assert_eq!(body["config"]["hangup_recovery"]["mode"], mode);
+        assert_eq!(body["config"]["hangup_recovery"]["delay_ms"], delay_ms);
+        let live = *server.next_hangup_recovery.borrow();
+        assert_eq!(live.mode.as_str(), mode);
+        assert_eq!(live.delay_ms, delay_ms);
+        let loaded = Config::load(&path, false).unwrap();
+        assert_eq!(loaded.hangup_recovery, live);
+    }
+    let before = *server.next_hangup_recovery.borrow();
+    desired["hangup_recovery"] = json!({"mode": "take", "delay_ms": 5001});
+    assert_eq!(
+        status(&exchange(server.clone(), request("POST", "/carlife/api/config", Some(&desired))).await),
+        400
+    );
+    assert_eq!(*server.next_hangup_recovery.borrow(), before);
 }
 
 #[tokio::test]

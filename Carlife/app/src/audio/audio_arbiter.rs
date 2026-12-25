@@ -300,8 +300,13 @@ impl AudioArbiter {
             return Ok(());
         }
         if matches!(stream.role, Role::Telephony) {
-            if player.running() || player.readable() != 0 {
+            let started = player.running() || player.readable() != 0;
+            if started {
                 state.play_call(link, stream, player);
+            }
+            drop(state);
+            if started {
+                link.cancel_waiting_main_audio_recovery(Some(stream.phone), "call active");
             }
             return Ok(());
         }
@@ -399,6 +404,7 @@ impl CarManager {
         &self.arbiter().metrics[role.index()]
     }
     pub(crate) fn switch_phone_audio(&self, phone: Option<u64>) {
+        self.cancel_waiting_main_audio_recovery(None, "phone switched");
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
         let mut media = arbiter.media();
@@ -443,6 +449,7 @@ impl CarManager {
         }
     }
     pub(crate) fn reset_speech(&self) {
+        self.cancel_waiting_main_audio_recovery(None, "session reset");
         let arbiter = self.arbiter();
         let mut state = arbiter.voice();
         arbiter.microphone.clear();
@@ -838,6 +845,21 @@ impl CarManager {
         true
     }
     pub(crate) fn drive_audio(&self) -> AppResult<()> {
+        let cancel = {
+            let state = self.arbiter().voice();
+            if state.phone_call {
+                Some((state.phone, "call active"))
+            } else if state.calls.blocks() {
+                Some((state.phone, "call active"))
+            } else if state.mode.mode != SpeechMode::None {
+                Some((state.phone, "speech active"))
+            } else {
+                None
+            }
+        };
+        if let Some((phone, reason)) = cancel {
+            self.cancel_waiting_main_audio_recovery(phone, reason);
+        }
         let mut state = self.arbiter().voice();
         state.retry = None;
         state.expire_ch4_tail();

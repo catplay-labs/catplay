@@ -17,6 +17,12 @@ ch4_sample_rate = 16000
 carlife_transport = "usb" # "tcp_listen" for PC tool / ADB-forward tests
 carlife_tcp_bind = "127.0.0.1"
 
+[hangup_recovery]
+# "off" disables automatic recovery after phone hangup.
+# "borrow" runs BorrowMainAudio -> UnborrowMainAudio; "take" runs TakeMainAudio -> UntakeMainAudio.
+mode = "borrow"
+delay_ms = 1000
+
 [audio_latencies_ms.media]
 input = 0
 output = 0
