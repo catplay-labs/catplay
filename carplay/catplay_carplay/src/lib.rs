@@ -8,6 +8,7 @@ pub mod keep_alive;
 pub mod modes;
 pub mod msg;
 pub mod pairing;
+pub mod phone_priority;
 pub mod rtp;
 pub mod rtsp_frame;
 pub mod rtsp_session;

@@ -6,7 +6,10 @@ use log::debug;
 use macaddr::MacAddr6;
 use tokio::select;
 
-use crate::ctrl::{CarPlayCtrlBonjourEntry, CarPlayCtrlClient};
+use crate::{
+    ctrl::{CarPlayCtrlBonjourEntry, CarPlayCtrlClient},
+    phone_priority::phone_priority,
+};
 
 /// Keeps sending CarPlay invites to iPhones, until the struct is dropped.
 pub struct CarPlayInviter {
@@ -47,8 +50,15 @@ impl CarPlayInviter {
 
         loop {
             let b = recv.borrow().clone();
-            // Forcefully select first phone for now
-            let phone = b.iter().next();
+            // Prefer the configured phone order (Bluetooth IDs), then fall back to any phone.
+            let phone = phone_priority()
+                .iter()
+                .find_map(|preferred| {
+                    let wanted = preferred.to_string();
+                    b.values()
+                        .find(|cached| cached.entry.data.id.eq_ignore_ascii_case(&wanted))
+                })
+                .or_else(|| b.values().next());
 
             if let Some(phone) = phone {
                 // For some reason, iPhone often loses or discards our initial Bonjour advertisement
@@ -59,11 +69,11 @@ impl CarPlayInviter {
                 // To fix it, we force advertisement before inviting.
                 entry.reannounce();
 
-                let client = CarPlayCtrlClient::new(&phone.1.entry);
-                let hostname = &phone.1.entry.meta.hostname;
+                let client = CarPlayCtrlClient::new(&phone.entry);
+                let hostname = &phone.entry.meta.hostname;
 
                 // Note that id is guaranteed to be a Bluetooth ID of the phone
-                let _id = &phone.1.entry.data.id;
+                let _id = &phone.entry.data.id;
                 for i in 0..MAX_ATTEMPTS {
                     debug!("Inviting client(attempt {}/{}): {:?}", i + 1, MAX_ATTEMPTS, hostname);
                     select! {

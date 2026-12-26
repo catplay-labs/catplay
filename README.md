@@ -81,3 +81,23 @@ If you have a spare Aston Martin 2025 with CarPlay Ultra collecting dust, please
 - incomplete "now playing" sync
 - aggresive reconnects (pulling the dongle in and out several times) after few random times, trigger an iOS bug that makes it such that _all_ CarPlay invites will be ignored, until you pull out the phone and _manually_ disconnect the Wi-Fi network. there is however one way to detect this and unglitch the phone remotely, which may be implemented in the future.
 - remembering the dongle's network as "auto connect" is a trigger for the exact same iOS bug. please never do this
+
+## Preferred iPhone order
+
+By default the wireless receiver reconnects whichever iPhone connected last. To prefer a
+specific phone, put its Bluetooth MAC address in `/persist/phone_priority.txt` (one address
+per line, highest priority first). Blank lines and `#` comments are ignored. The dongle
+tries the listed phones in order; if one does not accept the Bluetooth iAP2 invitation within
+5 seconds it moves on to the next address, and once it has cycled through the list it falls
+back to the last-connected phone. Restart the dongle after editing the file.
+
+```
+# Driver's iPhone first, passenger's as fallback
+AA:BB:CC:DD:EE:FF
+11:22:33:44:55:66
+```
+
+Every iPhone that connects is appended to the file if it is not already listed, so the list
+can also be populated by simply connecting each phone once (first connected becomes first
+priority). Edit the file and restart to change the order. When the file is missing or empty,
+the stock last-connected behavior is used.
