@@ -64,6 +64,7 @@ The reasons for this have _mostly_ been mapped, however fixing them requires som
 | Peugeot 2018-2019      | Continental NAC W3                | Linux                | Yes*       | None   | Unknown     |
 | Hyundai Solaris        | Hyundai Mobis (Telechips TCC802x) | Linux                | Yes        | None   | 320.17.3    |
 | Ford Fiesta (SYNC 3)   | Ford SYNC 3                       | QNX                  | Yes        | None   | Unknown     |
+| VW                     | MIB2 Std (MST2)                   | Unknown              | Yes        | No Now Playing | 210.81      |
 
 \* compatibility might be limited to Ingenic port
 

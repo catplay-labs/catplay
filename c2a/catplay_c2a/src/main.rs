@@ -47,6 +47,9 @@ async fn main() {
     setup_prod_logger();
     AsyncLogger::set_async(true);
     let b = AsyncLogger::create_barrier();
+    if let Err(err) = std::fs::write("/sys/module/usbcore/parameters/quirks", "0e46:5349:d") {
+        warn!("Could not set USB interface-string quirk: {err}");
+    }
     if std::env::var("CATPLAY_TRACING").as_deref() == Ok("1") {
         warn!("Tracing is enabled (overhead)");
         SessionTracer::enable_globally();
