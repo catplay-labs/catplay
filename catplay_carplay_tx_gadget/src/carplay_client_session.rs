@@ -13,14 +13,79 @@ use catplay_lingo::{
     wire::{Outgoing, TransactionIntent},
 };
 use catplay_mfi::{MfiVersion, detect_mfi_version};
+use catplay_util::mpsc;
 use log::{debug, warn};
 
-#[derive(Default)]
+/// What the head-unit side tells the rest of the dongle.
+pub enum CarPlayClientSessionEventTx {
+    /// The head unit's iAP2 session is up; the handle can be used to send to the head unit.
+    SessionStarted(CsmClientHandleRef),
+    /// The head unit asked for NowPlaying updates.
+    NowPlayingRequested,
+    /// The head unit no longer wants NowPlaying updates.
+    NowPlayingStopped,
+    /// The head unit's iAP2 session is gone.
+    SessionEnded,
+}
+
+/// NowPlaying that tells the head unit nothing is playing (no artwork).
+pub fn now_playing_cleared() -> NowPlayingUpdate {
+    NowPlayingUpdate {
+        media_item_attributes: Some(NowPlayingUpdateMediaItemAttributes {
+            media_item_persistent_identifier: Some(0),
+            media_item_title: Some("".into()),
+            media_item_playback_duration_in_milliseconds: Some(0),
+            media_item_album_title: Some("".into()),
+            media_item_album_track_number: Some(0),
+            media_item_album_track_count: Some(0),
+            media_item_album_disc_number: Some(0),
+            media_item_album_disc_count: Some(0),
+            media_item_artist: Some("".into()),
+            media_item_genre: Some("".into()),
+            media_item_composer: Some("".into()),
+            media_item_is_like_supported: Some(false),
+            media_item_is_ban_supported: Some(false),
+            media_item_is_liked: Some(false),
+            media_item_is_banned: Some(false),
+            media_item_artwork_file_transfer_identifier: None,
+            media_item_chapter_count: Some(0),
+            ..NowPlayingUpdateMediaItemAttributes::default()
+        }),
+        playback_attributes: Some(NowPlayingUpdatePlaybackAttributes {
+            playback_status: Some(PlaybackStatus::Stopped),
+            playback_elapsed_time_in_milliseconds: Some(0),
+            playback_queue_index: Some(0),
+            playback_queue_count: Some(0),
+            playback_queue_chapter_index: Some(0),
+            playback_shuffle_mode: Some(PlaybackShuffle::Off),
+            playback_repeat_mode: Some(PlaybackRepeat::Off),
+            playback_app_name: Some("".into()),
+            playback_media_library_unique_identifier: Some("".into()),
+            playback_apple_music_radio_ad: Some(false),
+            playback_apple_music_radio_station_name: Some("".into()),
+            playback_apple_music_radio_station_media_playlist_id: Some(0),
+            playback_speed: Some(0),
+            playback_set_elapsed_time_available: Some(false),
+            playback_queue_list_avail: Some(false),
+            playback_queue_list_transfer_id: None,
+            playback_app_bundle_id: Some("".into()),
+            ..NowPlayingUpdatePlaybackAttributes::default()
+        }),
+    }
+}
+
 pub struct CarPlayClientSession {
     id: IdentificationInformation,
     rejected_start_session: bool,
     start: Option<Instant>,
     artwork_tx: Option<u8>,
+    events: Option<mpsc::UnboundedSender<CarPlayClientSessionEventTx>>,
+}
+
+impl Default for CarPlayClientSession {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
 fn rejected_ids(declared: &[u16], unsupported: &[u16]) -> Option<CsmPacked<u16>> {
@@ -33,6 +98,22 @@ fn rejected_ids(declared: &[u16], unsupported: &[u16]) -> Option<CsmPacked<u16>>
 }
 
 impl CarPlayClientSession {
+    pub fn new(events: Option<mpsc::UnboundedSender<CarPlayClientSessionEventTx>>) -> Self {
+        Self {
+            id: IdentificationInformation::default(),
+            rejected_start_session: false,
+            start: None,
+            artwork_tx: None,
+            events,
+        }
+    }
+
+    fn publish(&self, event: CarPlayClientSessionEventTx) {
+        if let Some(events) = &self.events {
+            let _ = events.unbounded_send(event);
+        }
+    }
+
     pub fn send(&mut self, packet: &dyn AsCsmPacket, handle: &CsmClientHandleRef) -> CsmSessionResult<()> {
         warn!(
             "<- Outgoing packet @ {:?}: {:?}",
@@ -53,47 +134,12 @@ impl CarPlayClientSession {
         let next_tx = handle.send_file_reserve();
 
         let reset = [
-            NowPlayingUpdate {
-                media_item_attributes: Some(NowPlayingUpdateMediaItemAttributes {
-                    media_item_persistent_identifier: Some(0),
-                    media_item_title: Some("".into()),
-                    media_item_playback_duration_in_milliseconds: Some(0),
-                    media_item_album_title: Some("".into()),
-                    media_item_album_track_number: Some(0),
-                    media_item_album_track_count: Some(0),
-                    media_item_album_disc_number: Some(0),
-                    media_item_album_disc_count: Some(0),
-                    media_item_artist: Some("".into()),
-                    media_item_genre: Some("".into()),
-                    media_item_composer: Some("".into()),
-                    media_item_is_like_supported: Some(false),
-                    media_item_is_ban_supported: Some(false),
-                    media_item_is_liked: Some(false),
-                    media_item_is_banned: Some(false),
-                    media_item_artwork_file_transfer_identifier: first_tx,
-                    media_item_chapter_count: Some(0),
-                    ..NowPlayingUpdateMediaItemAttributes::default()
-                }),
-                playback_attributes: Some(NowPlayingUpdatePlaybackAttributes {
-                    playback_status: Some(PlaybackStatus::Stopped),
-                    playback_elapsed_time_in_milliseconds: Some(0),
-                    playback_queue_index: Some(0),
-                    playback_queue_count: Some(0),
-                    playback_queue_chapter_index: Some(0),
-                    playback_shuffle_mode: Some(PlaybackShuffle::Off),
-                    playback_repeat_mode: Some(PlaybackRepeat::Off),
-                    playback_app_name: Some("".into()),
-                    playback_media_library_unique_identifier: Some("".into()),
-                    playback_apple_music_radio_ad: Some(false),
-                    playback_apple_music_radio_station_name: Some("".into()),
-                    playback_apple_music_radio_station_media_playlist_id: Some(0),
-                    playback_speed: Some(0),
-                    playback_set_elapsed_time_available: Some(false),
-                    playback_queue_list_avail: Some(false),
-                    playback_queue_list_transfer_id: None,
-                    playback_app_bundle_id: Some("".into()),
-                    ..NowPlayingUpdatePlaybackAttributes::default()
-                }),
+            {
+                let mut np = now_playing_cleared();
+                if let Some(item) = np.media_item_attributes.as_mut() {
+                    item.media_item_artwork_file_transfer_identifier = first_tx;
+                }
+                np
             },
             NowPlayingUpdate {
                 media_item_attributes: None,
@@ -700,6 +746,7 @@ impl CsmSession for CarPlayClientSession {
 
         if !_handle.is_downgrade() {
             self.send(&StartIdentification::default(), &_handle)?;
+            self.publish(CarPlayClientSessionEventTx::SessionStarted(_handle));
         }
         Ok(())
     }
@@ -844,6 +891,11 @@ impl CsmSession for CarPlayClientSession {
         if let Some(snpu) = packet.cast::<StartNowPlayingUpdates>() {
             debug!("Got now playing request??: {snpu:?}");
             self.send_now_playing(_handle.clone())?;
+            self.publish(CarPlayClientSessionEventTx::NowPlayingRequested);
+        }
+
+        if packet.cast::<StopNowPlayingUpdates>().is_some() {
+            self.publish(CarPlayClientSessionEventTx::NowPlayingStopped);
         }
 
         if let Some(request) = packet.cast::<StartBluetoothConnectionUpdates>() {
@@ -965,6 +1017,12 @@ impl CsmSession for CarPlayClientSession {
         }
 
         Ok(())
+    }
+}
+
+impl Drop for CarPlayClientSession {
+    fn drop(&mut self) {
+        self.publish(CarPlayClientSessionEventTx::SessionEnded);
     }
 }
 
@@ -1562,5 +1620,36 @@ mod legacy_tests {
         assert!(outgoing[0].message.cast::<general::IPodAck>().is_some());
         assert_eq!(outgoing[1].transaction, TransactionIntent::New { start_transaction: false });
         assert_eq!(outgoing[2].transaction, TransactionIntent::New { start_transaction: false });
+    }
+
+    #[test]
+    fn stop_now_playing_updates_publishes_now_playing_stopped() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let mut session = CarPlayClientSession::new(Some(tx));
+        let handle = Handle::new(false);
+
+        futures::executor::block_on(session.respond(StopNowPlayingUpdates {}.into(), handle.clone())).unwrap();
+
+        assert!(matches!(rx.try_next(), Ok(Some(CarPlayClientSessionEventTx::NowPlayingStopped))));
+        assert_eq!(*handle.csm_count.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn cleared_now_playing_is_stopped_empty_and_has_no_artwork() {
+        let np = now_playing_cleared();
+        let item = np.media_item_attributes.expect("media item");
+        assert_eq!(item.media_item_title, Some("".into()));
+        assert_eq!(item.media_item_artwork_file_transfer_identifier, None);
+        assert_eq!(
+            np.playback_attributes.expect("attributes").playback_status,
+            Some(PlaybackStatus::Stopped)
+        );
+    }
+
+    #[test]
+    fn dropping_session_publishes_session_ended() {
+        let (tx, mut rx) = catplay_util::mpsc::unbounded();
+        drop(CarPlayClientSession::new(Some(tx)));
+        assert!(matches!(rx.try_next(), Ok(Some(CarPlayClientSessionEventTx::SessionEnded))));
     }
 }
