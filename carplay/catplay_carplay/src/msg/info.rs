@@ -4,7 +4,7 @@ use crate::{
     msg::{AudioFormat, AudioType, DisplayFeature, ExtendedFeature, LimitedUIElement, PrimaryInputDevice, StreamType},
 };
 use catplay_plist::{FlexBool, FlexU64, PlistByteArray, downcast_enum_to_legacy_u64, plist_struct};
-use catplay_plist::{Input, codec::Error};
+use catplay_plist::{Input, Value, codec::Error};
 
 plist_struct! {
     pub struct InfoMessage {
@@ -37,9 +37,9 @@ plist_struct! {
         #[plist(default)]
         pub extended_features: Vec<ExtendedFeature>,
         pub features: AirPlayFeature,
-        #[plist(default)]
+        #[plist(default, deserialize_with = "deserialize_revision")]
         pub firmware_revision: String,
-        #[plist(default)]
+        #[plist(default, deserialize_with = "deserialize_revision")]
         pub hardware_revision: String,
         #[plist(default)]
         pub hid_devices: Vec<HidDevice>,
@@ -91,9 +91,17 @@ plist_struct! {
     }
 }
 
+fn deserialize_revision(input: Input<'_>) -> Result<String, Error> {
+    match input.decode()? {
+        Value::String(revision) => Ok(revision),
+        Value::Integer(revision) => Ok(revision.to_string()),
+        _ => Err(Error::Message("expected a string or integer revision".into())),
+    }
+}
+
 fn deserialize_audio_stream_type(input: Input<'_>) -> Result<StreamType, Error> {
     let n = input.decode::<FlexU64>()?;
-    Input::value(&catplay_plist::Value::from(*n)).decode()
+    Input::value(&Value::from(*n)).decode()
 }
 
 fn deserialize_optional_audio_stream_type(input: Input<'_>) -> Result<Option<StreamType>, Error> {
