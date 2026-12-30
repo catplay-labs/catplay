@@ -78,6 +78,12 @@ impl BluetoothManager {
         Ok(())
     }
 
+    /// Lists the addresses of the phones paired with the adapter.
+    pub async fn paired_phones(adapter: &str) -> BluetoothResult<Vec<MacAddr6>> {
+        let devices = BluezManager::new().paired_devices(adapter).await?;
+        Ok(devices.into_iter().map(|device| device.addr).collect())
+    }
+
     /// Query local MAC address of Bluetooth device.
     ///
     /// Early in the boot process this function may fail, and can be externally retried again in intervals.
@@ -167,8 +173,9 @@ impl BluetoothManager {
         Ok(())
     }
 
-    pub fn get_last_connected(&mut self) -> Option<MacAddr6> {
-        *self.last_connect.lock().unwrap()
+    /// Returns the phone that opened an iAP2 connection since the last call, if any did.
+    pub fn take_last_connected(&mut self) -> Option<MacAddr6> {
+        self.last_connect.lock().unwrap().take()
     }
 
     async fn start_iap2(&mut self) -> BluetoothResult<()> {

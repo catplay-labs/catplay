@@ -4,9 +4,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use catplay_carplay::carplay_rx::{
-    AirPlayReceiverHandleRef, AirPlayReceiverProfile, AirPlayReceiverSink,
-    sink::{AirPlayServer, AirPlayServerShared},
+use catplay_bt::{BluezManager, PairedDevice};
+use catplay_carplay::{
+    carplay_rx::{
+        AirPlayReceiverHandleRef, AirPlayReceiverProfile, AirPlayReceiverSink,
+        sink::{AirPlayServer, AirPlayServerShared, InviteTarget},
+    },
+    rtsp_frame::RtspError,
 };
 use catplay_hap::HomekitStorageRef;
 use catplay_iap2_bt::{BluetoothError, BluetoothManager};
@@ -15,10 +19,18 @@ use catplay_mfi::MfiDeficeRef;
 use catplay_util::{
     AbortOnDropHandle, ArcBox, AsyncShutdown, EventSleeper, Reconcilable, Reconciler, deadline_after, event_select, sleep, spawn,
 };
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
 use log::{debug, error, info, trace, warn};
 use macaddr::MacAddr6;
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::{CarPlayServerSession, CarPlaySessionIdentity};
+use crate::{
+    CarPlayServerSession, CarPlaySessionIdentity,
+    paging::{Pause, format_recent, invite_target, page_phones, parse_recent},
+};
 
 /// CarPlay HeadUnit (Wireless)
 pub struct CarPlayWirelessGadget<T: AirPlayReceiverSink> {
@@ -26,8 +38,28 @@ pub struct CarPlayWirelessGadget<T: AirPlayReceiverSink> {
     server: Option<AirPlayServer>,
     // Bluetooth manager
     bluetooth: Option<BluetoothManager>,
-    last_bt_peer: Option<MacAddr6>,
-    last_bt_peer_task: Option<AbortOnDropHandle<()>>,
+    /// Phones that have connected, most recent first.
+    recent: Vec<MacAddr6>,
+    /// Phone the user asked for, and until when it is the only one paged and invited.
+    pick: Option<(MacAddr6, Instant)>,
+    page_task: Option<AbortOnDropHandle<()>>,
+    /// The phone a Bluetooth connection is being made to at this moment.
+    calling: watch::Sender<Option<MacAddr6>>,
+    /// The paired phones. Only they are invited.
+    phones: watch::Sender<Vec<PairedDevice>>,
+    /// Keeps `phones` current and does the unpairing. It takes its end of `forget` when it starts.
+    phones_task: Option<AbortOnDropHandle<()>>,
+    forget: (
+        mpsc::UnboundedSender<(MacAddr6, oneshot::Sender<()>)>,
+        Option<mpsc::UnboundedReceiver<(MacAddr6, oneshot::Sender<()>)>>,
+    ),
+    /// The phone unpaired last, and a future that ends once the request to unpair it is answered or dropped.
+    /// Until then the phone counts as gone already.
+    unpairing: Option<(MacAddr6, Shared<BoxFuture<'static, ()>>)>,
+    /// Set when the user disconnected the phone.
+    /// No phone is brought in until one is picked or newly paired, or `resume` is called.
+    paused: Option<Pause>,
+    invite_target: watch::Sender<InviteTarget>,
     name: String,
 
     hci: String,
@@ -76,8 +108,19 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
     ) -> Reconciler<Self> {
         Reconciler::new(
             Self {
-                last_bt_peer: None,
-                last_bt_peer_task: None,
+                recent: Vec::new(),
+                pick: None,
+                page_task: None,
+                calling: watch::Sender::default(),
+                phones: watch::Sender::default(),
+                phones_task: None,
+                forget: {
+                    let (requests, pending) = mpsc::unbounded_channel();
+                    (requests, Some(pending))
+                },
+                unpairing: None,
+                paused: None,
+                invite_target: watch::Sender::new(InviteTarget::default()),
                 name: name.into(),
                 server: None,
                 bluetooth: None,
@@ -127,7 +170,7 @@ pub enum CarPlayWirelessGadgetState {
     WaitingForBluetooth { hci: String },
     StartingBluetoothPower { hci: String, mac: MacAddr6 },
     StartingBluetooth { hci: String, mac: MacAddr6 },
-    StartingLastConnect { hci: String, mac: MacAddr6, peer_mac: MacAddr6 },
+    StartingReconnect { hci: String, mac: MacAddr6 },
 
     WaitingForInterface { iface: String },
     WaitingForInterfaceRunning { iface: String, mac: MacAddr6 },
@@ -158,13 +201,7 @@ impl From<LocalState> for LocalStatus {
 
 impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
     const RESTART_DELAY: Duration = Duration::from_millis(1000);
-
-    pub fn get_bt_last_connect(&mut self) -> Option<MacAddr6> {
-        if let Some(bt) = self.bluetooth.as_mut() {
-            return bt.get_last_connected();
-        }
-        None
-    }
+    const PICK_HOLD: Duration = Duration::from_secs(30);
 
     pub fn set_bt_last_connect_cache_file(&mut self, file: impl Into<String>) {
         self.bt_last_connect_cache_file.replace(file.into());
@@ -182,40 +219,154 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
 
         self.bt_last_connect_cache_loaded = true;
 
+        // The file does not exist before the first phone connects
         let Ok(current) = fs::read_to_string(file) else {
             return;
         };
 
-        match current.trim().parse::<MacAddr6>() {
-            Ok(mac) => {
-                self.last_bt_peer.replace(mac);
-            }
-            Err(err) => {
-                warn!("Failed to parse Bluetooth last-connect cache file {file}: {err:?}");
-            }
+        self.recent = parse_recent(&current);
+        // The file is empty once the last phone was forgotten
+        if self.recent.is_empty() && !current.trim().is_empty() {
+            warn!("No address in Bluetooth last-connect cache file {file}");
         }
     }
 
     fn sync_bt_last_connect(&mut self) {
-        let last_connect = self.get_bt_last_connect();
-        if let Some(file) = self.bt_last_connect_cache_file.as_ref() {
-            let Some(last_connect) = last_connect else {
-                return;
-            };
+        let Some(last_connect) = self
+            .bluetooth
+            .as_mut()
+            .and_then(|bt| bt.take_last_connected())
+        else {
+            return;
+        };
+        if self.recent.first() == Some(&last_connect) {
+            return;
+        }
 
-            let mac = last_connect.to_string();
-            if fs::read_to_string(file).is_ok_and(|current| current.trim() == mac) {
-                return;
-            }
+        self.recent.retain(|mac| *mac != last_connect);
+        self.recent.insert(0, last_connect);
+        self.write_recent();
+    }
 
-            let content = format!("{mac}\n");
-            if let Err(err) = fs::write(file, content) {
-                warn!("Failed to sync Bluetooth last-connect cache file {file}: {err:?}");
-            }
+    /// The picked phone, while it is still the only one wanted.
+    fn held_pick(&self) -> Option<MacAddr6> {
+        self.pick
+            .filter(|(_, until)| Instant::now() < *until)
+            .map(|(mac, _)| mac)
+    }
+
+    /// The phone being unpaired, until the request to unpair it is answered or dropped.
+    fn forgetting(&self) -> Option<MacAddr6> {
+        self.unpairing
+            .as_ref()
+            .filter(|(_, unpaired)| unpaired.clone().now_or_never().is_none())
+            .map(|(peer, _)| *peer)
+    }
+
+    fn paired(&self) -> Vec<MacAddr6> {
+        self.phones
+            .borrow()
+            .iter()
+            .map(|phone| phone.addr)
+            .collect()
+    }
+
+    fn sync_invite_target(&mut self) {
+        let target = invite_target(self.held_pick(), &self.recent, &self.paired(), self.forgetting());
+
+        self.invite_target.send_if_modified(|current| {
+            let changed = *current != target;
+            *current = target;
+            changed
+        });
+    }
+
+    /// Switches to the given paired phone: ends the running session and brings that phone in.
+    ///
+    /// If the phone does not answer within `PICK_HOLD`, the other paired phones are tried again.
+    pub fn select_phone(&mut self, peer: MacAddr6) {
+        info!("Switching to iPhone peer {peer}");
+        self.paused = None;
+        self.pick.replace((peer, Instant::now() + Self::PICK_HOLD));
+        // Paging restarts with the pick once the state machine comes around
+        self.page_task.take();
+        self.sync_invite_target();
+
+        if let Some(session) = self.find_active_session() {
+            session.close(RtspError::UserClosing);
         }
     }
 
-    fn find_active_session(&mut self) -> Option<AirPlayReceiverHandleRef> {
+    /// Ends the running session and leaves the paired phones alone until [Self::select_phone] or [Self::resume] is called.
+    ///
+    /// A phone that pairs afterwards is brought in as if it was picked.
+    pub fn disconnect_phone(&mut self) {
+        info!("Disconnecting the iPhone until one is picked");
+        self.paused = Some(Pause {
+            left_alone: self.paired(),
+            forgotten: self.forgetting().into_iter().collect(),
+        });
+        self.pick.take();
+        self.page_task.take();
+
+        if let Some(session) = self.find_active_session() {
+            session.close(RtspError::UserClosing);
+        }
+    }
+
+    /// Lets phones come in again after [Self::disconnect_phone].
+    pub fn resume(&mut self) {
+        self.paused = None;
+    }
+
+    /// The paired phones, kept current for as long as the gadget runs.
+    pub fn phones(&self) -> watch::Receiver<Vec<PairedDevice>> {
+        self.phones.subscribe()
+    }
+
+    /// The phone a Bluetooth connection is being made to at this moment, if any.
+    pub fn calling(&self) -> watch::Receiver<Option<MacAddr6>> {
+        self.calling.subscribe()
+    }
+
+    /// Unpairs a phone, ending its session if it has one. `connected` tells whether the running session belongs to it.
+    pub fn forget_phone(&mut self, peer: MacAddr6, connected: bool) {
+        info!("Forgetting iPhone peer {peer}");
+        self.recent.retain(|mac| *mac != peer);
+        self.write_recent();
+        if self.held_pick() == Some(peer) {
+            self.pick.take();
+        }
+        if let Some(pause) = self.paused.as_mut() {
+            pause.forgotten.push(peer);
+        }
+        // Stop paging a phone that is about to be unpaired. The state machine starts it again without it
+        self.page_task.take();
+
+        let (forgotten, unpaired) = oneshot::channel();
+        if self.forget.0.send((peer, forgotten)).is_err() {
+            warn!("Failed to unpair iPhone peer {peer}: nothing is following the paired phones");
+        }
+        // An answer that never comes means the list is being read anew, which ends the wait just as well
+        let unpaired = unpaired.map(|_| ()).boxed().shared();
+        self.unpairing = Some((peer, unpaired));
+        // The phone is still on the network and would be invited right back in
+        self.sync_invite_target();
+
+        if connected && let Some(session) = self.find_active_session() {
+            session.close(RtspError::UserClosing);
+        }
+    }
+
+    fn write_recent(&self) {
+        if let Some(file) = self.bt_last_connect_cache_file.as_ref()
+            && let Err(err) = fs::write(file, format_recent(&self.recent))
+        {
+            warn!("Failed to sync Bluetooth last-connect cache file {file}: {err:?}");
+        }
+    }
+
+    fn find_active_session(&self) -> Option<AirPlayReceiverHandleRef> {
         if let Some(session) = self.shared.borrow()
             && self.iface == session.iface()
         {
@@ -228,6 +379,15 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
     pub fn set_invites_blocked(&mut self, blocked: bool) {
         self.invites_blocked = blocked;
     }
+
+    /// Returns the interface address to restart paging with, when a pick, a forgotten phone or a disconnect
+    /// stopped the paging and nothing holds it back.
+    fn paging_to_restart(&self) -> Option<MacAddr6> {
+        if self.page_task.is_some() || self.paused.is_some() || self.find_active_session().is_some() {
+            return None;
+        }
+        self.last_mac
+    }
 }
 
 impl<T: AirPlayReceiverSink> AsyncShutdown for CarPlayWirelessGadget<T> {
@@ -235,7 +395,7 @@ impl<T: AirPlayReceiverSink> AsyncShutdown for CarPlayWirelessGadget<T> {
         self.server.take().shutdown().await;
 
         self.bluetooth.take();
-        self.last_bt_peer_task.take();
+        self.page_task.take();
     }
 }
 
@@ -290,8 +450,33 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
             return err.into();
         };
 
+        if let Some(mut forget) = self.forget.1.take() {
+            let (hci, phones) = (self.hci.clone(), self.phones.clone());
+            self.phones_task = Some(spawn(async move {
+                loop {
+                    if let Err(err) = BluezManager::new()
+                        .follow_paired_devices(&hci, &phones, &mut forget)
+                        .await
+                    {
+                        debug!("Paired phones not available: {err}");
+                    }
+                    // Leaves time for BlueZ to come up or recover before the next try
+                    sleep(Duration::from_secs(1)).await;
+                }
+            }));
+        }
+
         self.load_bt_last_connect();
         self.sync_bt_last_connect();
+        let paired = self.paired();
+        if let Some(peer) = self
+            .paused
+            .as_mut()
+            .and_then(|pause| pause.newly_paired(&paired))
+        {
+            self.select_phone(peer);
+        }
+        self.sync_invite_target();
 
         // Healthcheck - AirPlay server
         if let Some(_server) = self.server.as_ref() {
@@ -448,65 +633,24 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                     .map_err(|err| LocalError::Bonjour(err.into()))?;
                 self.server.replace(server);
 
-                if let Some(last_bt_peer) = self.last_bt_peer {
-                    return LocalState::StartingLastConnect {
-                        hci: self.hci.clone(),
-                        mac: *mac,
-                        peer_mac: last_bt_peer,
-                    }
-                    .into();
+                LocalState::StartingReconnect {
+                    hci: self.hci.clone(),
+                    mac: *mac,
                 }
-
-                match self.invites_blocked {
-                    true => LocalState::Passive.into(),
-                    false => LocalState::Inviting.into(),
-                }
+                .into()
             }
-            LocalState::StartingLastConnect { hci, peer_mac, .. } => {
-                if self.last_bt_peer_task.is_none() {
-                    let hci = hci.clone();
-                    let peer_mac = *peer_mac;
-                    let task = spawn(async move {
-                        const INVITE_DEADLINE: Duration = Duration::from_millis(60000);
-                        const INVITE_RETRY: Duration = Duration::from_millis(100);
-                        // After the first minute, keep paging at a lower duty cycle so a phone that
-                        // arrives late (or turns Bluetooth on late) still gets reconnected. The task is
-                        // dropped, and the paging stops, once a session is received.
-                        const INVITE_RETRY_SLOW: Duration = Duration::from_millis(10000);
-
-                        let invite_deadline = Instant::now() + INVITE_DEADLINE;
-                        let mut last_err = None;
-                        let mut slow = false;
-
-                        loop {
-                            match BluetoothManager::invite_iphone(&hci, &peer_mac).await {
-                                Ok(_) => {
-                                    info!("Successful reconnect to iPhone peer {peer_mac}");
-                                    return;
-                                }
-                                Err(err) => {
-                                    last_err.replace(err);
-                                }
-                            }
-
-                            let remaining = invite_deadline.saturating_duration_since(Instant::now());
-                            if remaining.is_zero() {
-                                if !slow {
-                                    slow = true;
-                                    if let Some(err) = last_err.as_ref() {
-                                        warn!(
-                                            "Failed to reconnect to iPhone peer {peer_mac} before invite deadline: {err:?}; retrying every {INVITE_RETRY_SLOW:?}"
-                                        );
-                                    }
-                                }
-                                sleep(INVITE_RETRY_SLOW).await;
-                                continue;
-                            }
-
-                            sleep(remaining.min(INVITE_RETRY)).await;
-                        }
-                    });
-                    self.last_bt_peer_task.replace(task);
+            LocalState::StartingReconnect { hci, .. } => {
+                if self.page_task.is_none() && self.paused.is_none() {
+                    let task = spawn(page_phones(
+                        hci.clone(),
+                        self.pick,
+                        self.recent.clone(),
+                        self.unpairing
+                            .as_ref()
+                            .map(|(_, unpaired)| unpaired.clone()),
+                        self.calling.clone(),
+                    ));
+                    self.page_task.replace(task);
                 }
                 match self.invites_blocked {
                     true => LocalState::Passive.into(),
@@ -518,11 +662,23 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                     return LocalState::Receiving.into();
                 }
 
+                if let Some(mac) = self.paging_to_restart() {
+                    return LocalState::StartingReconnect {
+                        hci: self.hci.clone(),
+                        mac,
+                    }
+                    .into();
+                }
+
                 let Some(server) = self.server.as_mut() else {
                     return LocalError::UnexpectedState.into();
                 };
 
-                server.start_inviting();
+                if self.paused.is_some() {
+                    server.stop_inviting();
+                } else {
+                    server.start_inviting(self.invite_target.subscribe());
+                }
 
                 match self.invites_blocked {
                     true => LocalState::Passive.into(),
@@ -535,7 +691,7 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 };
 
                 if _status == &LocalState::Receiving {
-                    self.last_bt_peer_task.take(); // Stop last connect task now
+                    self.page_task.take(); // Stop paging now
                 }
 
                 server.stop_inviting();
@@ -545,13 +701,22 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
                 if _status == &LocalState::Receiving
                     && self.find_active_session().is_none()
                     && let Some(mac) = self.last_mac
-                    && let Some(peer_mac) = self.get_bt_last_connect().or(self.last_bt_peer)
                 {
-                    info!("Session ended, reconnecting to iPhone peer {peer_mac}");
-                    return LocalState::StartingLastConnect {
+                    match self.paused {
+                        Some(_) => info!("Session ended, no iPhone is paged until one is picked"),
+                        None => info!("Session ended, paging the paired iPhones"),
+                    }
+                    return LocalState::StartingReconnect {
                         hci: self.hci.clone(),
                         mac,
-                        peer_mac,
+                    }
+                    .into();
+                }
+
+                if let Some(mac) = self.paging_to_restart() {
+                    return LocalState::StartingReconnect {
+                        hci: self.hci.clone(),
+                        mac,
                     }
                     .into();
                 }

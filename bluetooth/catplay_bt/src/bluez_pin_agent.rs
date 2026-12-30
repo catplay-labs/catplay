@@ -26,6 +26,9 @@ pub struct PairingRequest {
     pub remote_mac: String,
     pub remote_name: Option<String>,
     pub passkey: u32,
+    /// Whether BlueZ already holds a key for this device. Asking to pair again means the device refused that key,
+    /// which a phone does after its owner removed the dongle from it.
+    pub paired: bool,
     responder: ArcMutexOption<oneshot::Sender<bool>>,
 }
 
@@ -90,18 +93,24 @@ impl BluezPinAgent {
         Variant(Box::new(value))
     }
 
-    fn get_remote_name(device: &str) -> Option<String> {
-        let conn = dbus::blocking::Connection::new_system().ok()?;
+    /// Reads the name BlueZ knows the device by, and whether it already holds a key for it.
+    fn read_remote(device: &str) -> (Option<String>, bool) {
+        let Ok(conn) = dbus::blocking::Connection::new_system() else {
+            return (None, false);
+        };
         let proxy = conn.with_proxy("org.bluez", device, Duration::from_millis(800));
 
-        let get_prop = |key: &str| -> Option<String> {
-            let value: Result<(dbus::arg::Variant<Box<dyn dbus::arg::RefArg + 'static>>,), dbus::Error> =
+        let get_prop = |key: &str| -> Option<Box<dyn RefArg + 'static>> {
+            let value: Result<(Variant<Box<dyn RefArg + 'static>>,), dbus::Error> =
                 proxy.method_call("org.freedesktop.DBus.Properties", "Get", ("org.bluez.Device1", key.to_string()));
             let (value,) = value.ok()?;
-            value.0.as_str().map(ToString::to_string)
+            Some(value.0)
         };
+        let get_name = |key: &str| get_prop(key)?.as_str().map(ToString::to_string);
 
-        get_prop("Alias").or_else(|| get_prop("Name"))
+        let name = get_name("Alias").or_else(|| get_name("Name"));
+        let paired = get_prop("Paired").and_then(|paired| paired.as_i64()) == Some(1);
+        (name, paired)
     }
 
     fn spawn_trust_after_pairing(device: String) {
@@ -215,11 +224,13 @@ impl BluezPinAgent {
             return Err(MethodErr::failed("unparsable remote"));
         };
 
+        let (remote_name, paired) = Self::read_remote(device);
         let req = PairingRequest {
             hci,
             remote_mac,
-            remote_name: Self::get_remote_name(device),
+            remote_name,
             passkey,
+            paired,
             responder: Arc::new(Mutex::new(Some(tx))),
         };
         self.pending.store(req);

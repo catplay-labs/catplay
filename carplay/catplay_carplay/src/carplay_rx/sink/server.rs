@@ -7,11 +7,12 @@ use catplay_tokio::TcpServer;
 use catplay_util::AsyncShutdown;
 use log::debug;
 use macaddr::MacAddr6;
+use tokio::sync::watch;
 
 use crate::{
     carplay_rx::{
         AirPlayReceiverProfile, AirPlayReceiverSink, AirPlayReceiverSinkCallback,
-        sink::{AirPlayReceiver, AirPlayServerShared, CarPlayInviter},
+        sink::{AirPlayReceiver, AirPlayServerShared, CarPlayInviter, InviteTarget},
     },
     common::AirPlayBonjourEntry,
     rtsp_session::RtspReceiver,
@@ -97,7 +98,8 @@ impl AirPlayServer {
         Ok(())
     }
 
-    pub fn start_inviting(&mut self) -> bool {
+    /// Starts inviting phones on the network, unless that is already running. `target` chooses among them.
+    pub fn start_inviting(&mut self, target: watch::Receiver<InviteTarget>) -> bool {
         let Some(bonjour) = self.bonjour.as_ref() else {
             return false;
         };
@@ -110,7 +112,7 @@ impl AirPlayServer {
         }
 
         self.inviter
-            .replace(CarPlayInviter::with_bonjour(bonjour, self.mac_addr, bonjour_entry.clone()));
+            .replace(CarPlayInviter::with_bonjour(bonjour, self.mac_addr, bonjour_entry.clone(), target));
         true
     }
 

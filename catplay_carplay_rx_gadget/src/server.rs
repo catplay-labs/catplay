@@ -6,7 +6,7 @@ use std::{
 
 use catplay_carplay::carplay_rx::{
     AirPlayReceiverHandleRef, AirPlayReceiverProfile, AirPlayReceiverSink,
-    sink::{AirPlayServer, AirPlayServerShared},
+    sink::{AirPlayServer, AirPlayServerShared, InviteTarget},
 };
 use catplay_hap::HomekitStorageRef;
 use catplay_iap2_usb::GadgetError;
@@ -15,6 +15,7 @@ use catplay_mfi::MfiDeficeRef;
 use catplay_util::{ArcBox, AsyncShutdown, EventReconciler, EventSleeper, Reconcilable, Reconciler, deadline_after, event_select};
 use log::{debug, error, info, trace};
 use macaddr::MacAddr6;
+use tokio::sync::watch;
 
 use crate::{CarPlayServerSession, CarPlaySessionIdentity};
 
@@ -294,7 +295,8 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayUsbGadget<T> {
                     return LocalState::Passive.into();
                 }
 
-                server.start_inviting();
+                // A wired head unit only ever has the one phone on its link
+                server.start_inviting(watch::channel(InviteTarget::First).1);
 
                 LocalState::Inviting {
                     timeout: Self::INVITE_TIMEOUT,
