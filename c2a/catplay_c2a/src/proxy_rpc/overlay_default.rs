@@ -62,6 +62,7 @@ impl OverlayPolicy for OverlayPolicyDefault {
             return Some(UiState::Pairing {
                 device: req.remote_name.unwrap_or("unknown".into()),
                 pin: format!("{}", req.passkey),
+                cancel_held: false,
             });
         }
 
