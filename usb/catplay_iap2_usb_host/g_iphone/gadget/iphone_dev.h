@@ -47,7 +47,7 @@ struct iphone_dev_data
 	spinlock_t request_lock;
 	bool runtime_stopped;
 	struct work_struct status_notify_work;
-	struct work_struct role_switch_work;
+	struct delayed_work role_switch_work;
 	struct work_struct recovery_work;
 	struct delayed_work maintenance_work;
 	enum iphone_maintenance maintenance;
