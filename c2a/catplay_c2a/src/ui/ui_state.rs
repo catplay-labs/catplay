@@ -53,7 +53,6 @@ const PICKER_NOTE_WIDTH: f32 = PICKER_BUTTON_WIDTH;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum UiState {
     Hidden,
-    WaitingForConnection,
     Connecting {
         device: String,
         ticks: usize,
@@ -316,7 +315,6 @@ impl UiState {
     /// Name of the file the encoded frame of this screen is cached in. `None` for a screen that is not cached.
     pub fn cache_file_name(&self) -> Option<String> {
         match self {
-            UiState::WaitingForConnection => Some("catplay_welcome.h264".to_string()),
             // What the picker looks like at every start, until the driver touches it or a phone is on its way
             UiState::Picker { rows, cursor: None, .. } if rows.iter().all(|row| row.note.is_empty()) => {
                 Some("catplay_picker.h264".to_string())
@@ -335,36 +333,6 @@ impl UiState {
         let mut ops = ASSET_OPS.to_vec();
         ops.extend_from_slice(&match self {
             UiState::Hidden => vec![],
-            UiState::WaitingForConnection => vec![
-                RenderOp::SetBackground { rgba: BG_COLOR },
-                RenderOp::BlitAsset {
-                    id: "logo".into(),
-                    rect: UiRect {
-                        x: Unit::Percent(0.5),
-                        y: Unit::Percent(0.5),
-                        w: Unit::Dp(300.0),
-                        h: Unit::Dp(300.0),
-                        anchor: Anchor::Center,
-                    },
-                },
-                RenderOp::DrawText {
-                    text: format!("Waiting for connection..."),
-                    rect: UiRect {
-                        x: Unit::Percent(0.5),
-                        y: Unit::Percent(0.8),
-                        w: Unit::Dp(700.0),
-                        h: Unit::Dp(0.0),
-                        anchor: Anchor::BaselineCenter,
-                    },
-                    align: TextAlign::Center,
-                    font_id: "font".into(),
-                    font_size_pt: 30.0,
-                    color: 0xFFFFFFFF,
-                },
-                RenderOp::ReleaseAsset { id: "logo".into() },
-                RenderOp::ReleaseFont { id: "font".into() },
-            ],
-
             UiState::Connecting { device, ticks } => vec![
                 RenderOp::SetBackground { rgba: BG_COLOR },
                 RenderOp::BlitAsset {
