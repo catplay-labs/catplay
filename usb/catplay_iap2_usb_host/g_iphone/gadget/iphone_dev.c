@@ -14,6 +14,10 @@
 
 /* Host settle time plus rebind debounce; no worker sleeps during this delay. */
 #define IPHONE_ROLE_SWITCH_REBIND_DELAY_MS 2000
+/* How long the gadget keeps answering after a role switch request, same as an
+ * iPhone.
+ */
+#define IPHONE_ROLE_SWITCH_DETACH_DELAY_MS 50
 #define IPHONE_RECOVERY_COMMAND "/usr/bin/carlinkit_otalib usboot"
 #define IPHONE_RECOVERY_COMMAND_GADGET "/usr/bin/carlinkit_otalib gadget"
 
@@ -366,7 +370,8 @@ static void iphone_dev_role_switch_failed(struct iphone_dev_data *data)
 static void iphone_dev_role_switch_work(struct work_struct *work)
 {
 	struct iphone_dev_data *data =
-		container_of(work, struct iphone_dev_data, role_switch_work);
+		container_of(to_delayed_work(work), struct iphone_dev_data,
+			     role_switch_work);
 	struct iap2_acc_accessory *acc;
 	unsigned long flags;
 	int ret;
@@ -440,7 +445,8 @@ static int iphone_dev_start_role_switch_probe(struct g_iphone *iphone_gadget)
 	spin_lock_irqsave(&data->request_lock, flags);
 	if (!data->role_switch_work_scheduled) {
 		data->role_switch_work_scheduled = true;
-		if (!queue_work(data->wq, &data->role_switch_work))
+		if (!queue_delayed_work(data->wq, &data->role_switch_work,
+					msecs_to_jiffies(IPHONE_ROLE_SWITCH_DETACH_DELAY_MS)))
 			data->role_switch_work_scheduled = false;
 	}
 	spin_unlock_irqrestore(&data->request_lock, flags);
@@ -604,7 +610,7 @@ struct iphone_dev_data *iphone_dev_alloc(struct device *owner_dev, char *udc_nam
 	data->g.start_gadget = iphone_dev_start_gadget;
 	data->g.notify_status_changed = iphone_dev_notify_status_changed;
 	INIT_WORK(&data->status_notify_work, iphone_dev_status_notify_workfn);
-	INIT_WORK(&data->role_switch_work, iphone_dev_role_switch_work);
+	INIT_DELAYED_WORK(&data->role_switch_work, iphone_dev_role_switch_work);
 	INIT_WORK(&data->recovery_work, iphone_dev_recovery_workfn);
 	INIT_DELAYED_WORK(&data->maintenance_work, iphone_dev_maintenance_workfn);
 	data->wq = alloc_ordered_workqueue("iphone-%s", 0, dev_name(owner_dev));
@@ -639,7 +645,7 @@ static void iphone_dev_disable_runtime(struct iphone_dev_data *data)
 	if (data->runtime_stopped)
 		return;
 	WRITE_ONCE(data->runtime_stopped, true);
-	disable_work(&data->role_switch_work);
+	disable_delayed_work(&data->role_switch_work);
 	disable_delayed_work(&data->maintenance_work);
 	disable_work(&data->recovery_work);
 	disable_work(&data->status_notify_work);
