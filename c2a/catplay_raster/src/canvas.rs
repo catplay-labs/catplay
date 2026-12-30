@@ -14,6 +14,24 @@ pub trait Canvas {
     fn fill(&mut self, rgba: u32);
     fn blit_region<C: Canvas>(&mut self, other: &C, src_x: u32, src_y: u32, dst_x: u32, dst_y: u32, w: u32, h: u32);
 
+    /// Fills the part of the rectangle that lies on the canvas, replacing what was there.
+    fn fill_rect(&mut self, rgba: u32, x: u32, y: u32, w: u32, h: u32) {
+        let pixel = rgba8_to_pixel(rgba);
+        let (width, height) = (self.width().max(0) as usize, self.height().max(0) as usize);
+        let (left, top) = ((x as usize).min(width), (y as usize).min(height));
+        let right = (x as usize).saturating_add(w as usize).min(width);
+        let bottom = (y as usize).saturating_add(h as usize).min(height);
+        if left == right {
+            return;
+        }
+
+        let stride = self.stride();
+        let rows = self.as_rgba_u32().chunks_exact_mut(stride);
+        for row in rows.take(bottom).skip(top) {
+            crate::pixel_ops::fill_pixels(&mut row[left..right], pixel);
+        }
+    }
+
     fn blit<C: Canvas>(&mut self, other: &C, x: u32, y: u32, w: u32, h: u32) {
         self.blit_region(other, 0, 0, x, y, w, h);
     }
