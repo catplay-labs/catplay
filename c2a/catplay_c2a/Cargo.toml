@@ -45,7 +45,7 @@ catplay_intra = { path = "../catplay_intra", default-features = false }
 
 boml = "2.0.1"
 uuid = { version = "1.17.0", default-features = false, features = ["v5"] }
-tokio = { version = "1.48.0", features = ["rt", "signal"] }
+tokio = { version = "1.48.0", features = ["rt", "signal", "sync"] }
 futures = "0.3.31"
 if-addrs = "0.14.0"
 async-trait = "0.1.89"
@@ -54,8 +54,11 @@ thiserror = "2.0.16"
 
 bytes = "1.11.0"
 mimalloc = { version = "0.1.46", optional = true, default-features = false }
+# Without the default features, which pull in the HID usage name tables
+hidreport = { version = "0.6.0", default-features = false }
 
 [dev-dependencies]
+catplay_plist = { path = "../../core/catplay_plist" }
 catplay_fb = { path = "../catplay_fb", features = ["export"] }
 insta = "1.44.3"
 

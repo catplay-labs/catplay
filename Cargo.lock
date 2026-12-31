@@ -275,10 +275,12 @@ dependencies = [
  "catplay_iap2_usb_host",
  "catplay_intra",
  "catplay_mfi",
+ "catplay_plist",
  "catplay_tracing",
  "catplay_tracing_macro",
  "catplay_util",
  "futures",
+ "hidreport",
  "if-addrs",
  "insta",
  "libc 1.0.0-alpha.4",
@@ -338,6 +340,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "catplay_bonjour",
+ "catplay_bt",
  "catplay_carplay",
  "catplay_csm",
  "catplay_hap",
@@ -1506,6 +1509,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf31ab66ed8145a1c7427bd8e9b42a6131bd74ccf444f69b9e620c2e73ded832"
 dependencies = [
  "arrayvec",
+]
+
+[[package]]
+name = "hidreport"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bba4f2ebef8032ef0125a72c7052481c9d63e50f1d48d35c0933ae11aa58c6d"
+dependencies = [
+ "thiserror 2.0.18",
 ]
 
 [[package]]

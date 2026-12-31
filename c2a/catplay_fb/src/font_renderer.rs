@@ -1,5 +1,5 @@
 use ab_glyph::{Font, FontArc, Glyph, GlyphId, PxScale, ScaleFont, point};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use crate::DirtyRect;
 
@@ -23,6 +23,15 @@ struct CachedGlyph {
 
 pub trait FontPixelSink {
     fn blend_pixel(&mut self, x: i32, y: i32, coverage: u8) -> bool;
+}
+
+/// Looks up the glyph of a character, or of a question mark if the font lacks it.
+fn glyph_or_question_mark(font: &FontArc, ch: char) -> GlyphId {
+    match font.glyph_id(ch) {
+        // The font's glyph for missing characters, which may be empty
+        GlyphId(0) => font.glyph_id('?'),
+        gid => gid,
+    }
 }
 
 impl FontRenderer {
@@ -94,7 +103,7 @@ impl FontRenderer {
         let mut dirty: Option<(i32, i32, i32, i32)> = None;
 
         for ch in text.chars() {
-            let gid = font.glyph_id(ch);
+            let gid = glyph_or_question_mark(&self.font, ch);
 
             if let Some(p) = prev {
                 pen_x += font.kern(p, gid);
@@ -154,23 +163,76 @@ impl FontRenderer {
         }
     }
 
-    pub fn measure_text_width(&mut self, text: &str) -> f32 {
+    /// Height of a line of text, from the top of the tallest glyph to the bottom of the lowest.
+    pub fn line_height(&self) -> f32 {
         let font = self.font.as_scaled(self.scale);
+        font.ascent() - font.descent()
+    }
 
-        let mut w = 0.0;
-        let mut prev = None;
-
-        for ch in text.chars() {
-            let gid = font.glyph_id(ch);
-
-            if let Some(p) = prev {
-                w += font.kern(p, gid);
-            }
-
-            w += font.h_advance(gid);
-            prev = Some(gid);
+    /// Returns the text, cut and ending in "..." if it is wider than this many pixels.
+    pub fn fit_text<'a>(&self, text: &'a str, max_width: f32) -> Cow<'a, str> {
+        if self.measure_text_width(text) <= max_width {
+            return Cow::Borrowed(text);
         }
 
-        w
+        const ELLIPSIS: &str = "...";
+        let room = max_width - self.measure_text_width(ELLIPSIS);
+        let kept = self
+            .widths(text)
+            .take_while(|(_, width)| *width <= room)
+            .last()
+            .map_or(0, |(end, _)| end);
+        Cow::Owned(format!("{}{ELLIPSIS}", &text[..kept]))
+    }
+
+    pub fn measure_text_width(&self, text: &str) -> f32 {
+        self.widths(text).last().map_or(0.0, |(_, width)| width)
+    }
+
+    /// Yields the end of each character in the text, as a byte offset, and the width of the text up to there.
+    fn widths(&self, text: &str) -> impl Iterator<Item = (usize, f32)> {
+        let font = self.font.as_scaled(self.scale);
+
+        let mut width = 0.0;
+        let mut prev = None;
+
+        text.char_indices().map(move |(start, ch)| {
+            let gid = glyph_or_question_mark(&self.font, ch);
+
+            if let Some(p) = prev {
+                width += font.kern(p, gid);
+            }
+
+            width += font.h_advance(gid);
+            prev = Some(gid);
+
+            (start + ch.len_utf8(), width)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Canvas, Surface};
+
+    fn renderer() -> FontRenderer {
+        let font = FontArc::try_from_slice(include_bytes!("../../catplay_c2a/assets/Exo2-Light.otf")).unwrap();
+        FontRenderer::new(font, PxScale::from(20.0))
+    }
+
+    #[test]
+    fn characters_the_font_lacks_show_as_question_marks() {
+        let mut font = renderer();
+        let mut draw = |text: &str| {
+            let mut surface = Surface::new(100, 30);
+            surface.set_pen_color(0xFFFFFFFF);
+            font.draw_text(&mut surface, 0.0, 0.0, text);
+            (surface.rgba().to_vec(), font.measure_text_width(text))
+        };
+
+        // The first two are not in the font, the accented letter is
+        assert_eq!(draw("\u{5c0f}\u{1f600} \u{e9}"), draw("?? \u{e9}"));
+        assert_ne!(draw("\u{e9}"), draw("?"));
     }
 }

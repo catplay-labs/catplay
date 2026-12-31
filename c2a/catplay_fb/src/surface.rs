@@ -171,8 +171,11 @@ impl Surface {
         other.validate_pixels()
     }
 
-    pub fn set_pen_color(&mut self, argb: u32) {
-        self.pen_color = argb;
+    /// Sets the text color from 0xRRGGBBAA. The alpha is not used, glyph coverage decides it per pixel.
+    pub fn set_pen_color(&mut self, rgba: u32) {
+        let [r, g, b, _] = rgba.to_be_bytes();
+        // Same layout as the pixels, with the alpha byte left free for the coverage
+        self.pen_color = u32::from_le_bytes([r, g, b, 0]);
     }
     pub fn add_dirty(&mut self, dirty: DirtyRect) {
         self.dirty.merge(dirty)
@@ -407,7 +410,7 @@ mod tests {
     #[test]
     fn font_pixels_outside_right_edge_do_not_wrap() {
         let mut dst = Surface::new(2, 2);
-        dst.set_pen_color(0x00ffffff);
+        dst.set_pen_color(0xffffffff);
         assert!(!dst.blend_pixel(2, 0, 255));
         assert_eq!(dst.rgba_u32(), &[0; 4]);
         assert!(dst.blend_pixel(1, 1, 255));
@@ -417,7 +420,7 @@ mod tests {
     fn font_blend_preserves_existing_word_arithmetic() {
         let mut dst = Surface::new(1, 1);
         dst.as_rgba_u32()[0] = 0x80204060;
-        dst.set_pen_color(0x00402010);
+        dst.set_pen_color(0x102040ff);
         assert!(dst.blend_pixel(0, 0, 128));
         assert_eq!(dst.rgba_u32(), &[0xbf302f37]);
         assert_eq!(dst.rgba(), &0xbf302f37u32.to_ne_bytes());

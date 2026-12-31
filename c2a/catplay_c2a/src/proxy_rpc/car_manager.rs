@@ -5,7 +5,7 @@ use catplay_carplay::{
     clock::{MediaClockBox, NtpU64},
     events::CommandPending,
     modes::{ChangeModesResponse, ResourceTransferPriority},
-    msg::{Command, CommandType, ControllerFeature, Display, HidDevice, InfoMessageResponse},
+    msg::{Command, CommandRequestUI, CommandType, ControllerFeature, Display, HidDevice, InfoMessageResponse},
     rtsp_frame::{HttpStatus, RtspError, RtspResponse, RtspResult},
     screen::tx::ScreenTransmitProxy,
     video::Pts,
@@ -26,9 +26,12 @@ use std::{
 use crate::{
     audiov2::AudioProxyUtil,
     proxy_rpc::{
-        AltScreenManager, ModesArbiter, TxAdapterOp, car_to_iphone_command_task::CarToIphoneCommandTask, overlay_manager::OverlayManager,
+        AltScreenManager, CarInput, ModesArbiter, OverlayPolicyDefault, PhoneRequest, PickerAction, TxAdapterOp,
+        car_to_iphone_command_task::CarToIphoneCommandTask, overlay_manager::OverlayManager,
     },
 };
+use catplay_bt::PairedDevice;
+use tokio::sync::watch;
 
 use super::audio_info::filter_audio_sample_rates;
 
@@ -58,6 +61,20 @@ pub struct CarManager {
 
     error: Option<CarManagerError>,
     proxy_rx: mpsc::UnboundedReceiver<TxAdapterOp>,
+
+    car_input: CarInput,
+    phone_requests: mpsc::UnboundedSender<PhoneRequest>,
+}
+
+/// What ties the car's screen to the side that talks to phones.
+pub struct PhoneLink {
+    /// The paired phones, kept current by the other side.
+    pub phones: watch::Receiver<Vec<PairedDevice>>,
+    pub requests: mpsc::UnboundedSender<PhoneRequest>,
+    /// The phone the other side is making a Bluetooth connection to at this moment.
+    pub calling: watch::Receiver<Option<MacAddr6>>,
+    /// Bluetooth name a new phone finds the dongle under.
+    pub bt_name: String,
 }
 
 struct IphonePeer {
@@ -86,6 +103,7 @@ impl CarManager {
         car: TeardownGuard<AirPlayTransmitterProxyRef>,
         proxy_rx: mpsc::UnboundedReceiver<TxAdapterOp>,
         persist_dir: Option<PathBuf>,
+        phones: PhoneLink,
     ) -> RtspResult<Self> {
         let info = car.info_cached();
         let car_media_clock = car.media_clock();
@@ -97,7 +115,9 @@ impl CarManager {
             screen.max_fps.unwrap_or(30),
             screen.dpi(),
         );
-        let overlay = OverlayManager::new(width, height, fps, dpi, persist_dir);
+        // A car that shows its icon on the phone's home screen takes requestUI as a press on it
+        let policy = OverlayPolicyDefault::new(phones.phones, phones.calling, &phones.bt_name, info.oem_icon_visible.to_bool());
+        let overlay = OverlayManager::new(width, height, fps, dpi, persist_dir, policy);
 
         Ok(Self {
             car_media_clock,
@@ -115,6 +135,8 @@ impl CarManager {
             initial_screen_steal_attempted: false,
             error: None,
             pending_screen_setup: Default::default(),
+            car_input: CarInput::new(&info.hid_devices),
+            phone_requests: phones.requests,
             car_state: car,
             proxy_rx,
             tx_current: None,
@@ -268,6 +290,13 @@ impl CarManager {
         }
         self.flush_modes();
 
+        if let Some(addr) = self.overlay.policy_mut().take_lost_phone() {
+            info!("iPhone peer {addr} no longer has our pairing, forgetting it");
+            let request = PhoneRequest::Forget { addr, connected: false };
+            if self.phone_requests.unbounded_send(request).is_err() {
+                warn!("Nobody is left to carry out {request:?}");
+            }
+        }
         self.overlay.reconcile().await;
 
         if let Some(screen) = self.alt_screen.reconcile().await {
@@ -523,54 +552,38 @@ impl CarManager {
     pub fn on_iphone_command(&mut self, command: &Command, response: oneshot::Sender<RtspResponse>) {
         // Received over Wi-Fi; blocks RX RTSP thread
 
-        const TIMEOUT: Duration = Duration::from_secs(10);
         let command = command.clone();
-        let car = self.car_state.clone();
 
-        let proxy = match command.get_type() {
-            CommandType::DuckAudio | CommandType::UnduckAudio | CommandType::HidSetInputMode | CommandType::RequestUI => true,
-            CommandType::DisableBluetooth => {
-                let command = command.clone();
-                let task = spawn(async move {
-                    let Command::DisableBluetooth(cmd) = command else {
-                        return;
-                    };
+        // Only the CatPlay icon asks for the car's screens without naming a place in them
+        if let Command::RequestUI(request) = &command
+            && request.url.is_none()
+            && self.overlay.policy_mut().open_picker()
+        {
+            info!("Opening the phone picker instead of the car's screens");
+            let _ = response.send(RtspResponse::new(None, HttpStatus::Ok));
+            return;
+        }
 
-                    if let Ok(id) = MacAddr6::from_str(&cmd.device_id) {
+        let proxy = match &command {
+            Command::DuckAudio(_) | Command::UnduckAudio(_) | Command::HidSetInputMode(_) | Command::RequestUI(_) => true,
+            Command::DisableBluetooth(cmd) => {
+                // The id is the phone's Bluetooth address
+                if let Ok(id) = MacAddr6::from_str(&cmd.device_id) {
+                    self.overlay.policy_mut().set_connected_phone(id);
+
+                    let task = spawn(async move {
                         warn!("Disconnecting BT peer: {id}");
                         let _ = BluezManager::new().disconnect_peer("hci0", id).await;
-                    }
-                });
-                task.detach();
+                    });
+                    task.detach();
+                }
                 true
             }
             _ => false,
         };
 
         if proxy {
-            info!("Proxying iPhone command {command:?}");
-
-            self.tx_queue.push_back(
-                async move {
-                    // Send command over USB; blocks with 10s timeout
-                    let start = Instant::now();
-
-                    match car.send_command_noresp(&command, TIMEOUT)?.await {
-                        Ok(resp) => {
-                            info!("Car responded after {:?} with {resp:?}", Instant::now() - start);
-                            let _ = response.send(resp);
-                            Ok(())
-                        }
-                        Err(err) => {
-                            // Error is Closed/Timeout: critical to session's sanity
-                            error!("Car did not respond to command {command:?}: {err}");
-                            let _ = response.send(RtspResponse::new(None, HttpStatus::InternalServerError));
-                            Err(err)
-                        }
-                    }
-                }
-                .boxed(),
-            );
+            self.proxy_to_car(command, Some(response));
         } else {
             if command.get_type() != CommandType::ModesChanged {
                 warn!("Ignored iPhone command type {}", command.get_type());
@@ -578,6 +591,68 @@ impl CarManager {
 
             let _ = response.send(RtspResponse::new(None, HttpStatus::Ok));
         }
+    }
+
+    /// Queues a command for the car, sent by a phone or by the dongle. The car's answer goes to `response`, if anyone waits for it.
+    fn proxy_to_car(&mut self, command: Command, response: Option<oneshot::Sender<RtspResponse>>) {
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        let car = self.car_state.clone();
+        let respond = move |resp: RtspResponse| {
+            if let Some(response) = response {
+                // The phone's session may be gone by now, then nobody waits
+                let _ = response.send(resp);
+            }
+        };
+
+        info!("Sending command to the car: {command:?}");
+
+        self.tx_queue.push_back(
+            async move {
+                // Send command over USB; blocks with 10s timeout
+                let start = Instant::now();
+
+                match car.send_command_noresp(&command, TIMEOUT)?.await {
+                    Ok(resp) => {
+                        info!("Car responded after {:?} with {resp:?}", Instant::now() - start);
+                        respond(resp);
+                        Ok(())
+                    }
+                    Err(err) => {
+                        // Error is Closed/Timeout: critical to session's sanity
+                        error!("Car did not respond to command {command:?}: {err}");
+                        respond(RtspResponse::new(None, HttpStatus::InternalServerError));
+                        Err(err)
+                    }
+                }
+            }
+            .boxed(),
+        );
+    }
+
+    /// Lets the CatPlay screens have a HID report from the car. Returns whether it is for the phone.
+    fn on_hid_report(&mut self, uuid: &str, report: &[u8]) -> bool {
+        // Also while the phone has the screen, or a finger that is down when a CatPlay screen comes up would look like a new one
+        let events = match self.car_input.decode(uuid, report) {
+            // The car has another control to answer the CatPlay screens with, so this one does nothing on them
+            None if self.car_input.can_press() => Some(Vec::new()),
+            events => events,
+        };
+        let result = self.overlay.on_input(events.as_deref());
+
+        match result.action {
+            Some(PickerAction::BackToCar) => {
+                self.proxy_to_car(Command::RequestUI(CommandRequestUI { url: None }), None);
+            }
+            Some(PickerAction::Phone(request)) => {
+                info!("Phone picker: {request:?}");
+                if self.phone_requests.unbounded_send(request).is_err() {
+                    warn!("Nobody is left to carry out {request:?}");
+                }
+            }
+            None => {}
+        }
+
+        result.forward
     }
 
     async fn dispatch_car_command(&mut self, cmd: CommandPending) {
@@ -593,9 +668,20 @@ impl CarManager {
     }
 
     fn on_car_command_connected(&mut self, mut cmd: CommandPending) {
-        let peer = self.iphone_peer.as_mut().expect("iPhone peer missing");
-        let phone = peer.iphone.clone();
+        let phone = self
+            .iphone_peer
+            .as_ref()
+            .expect("iPhone peer missing")
+            .iphone
+            .clone();
         let cmd_type = cmd.command().get_type();
+
+        if let Command::HidSendReport(hid) = cmd.command()
+            && !self.on_hid_report(&hid.uuid, hid.hid_report.as_ref())
+        {
+            cmd.respond_ok();
+            return;
+        }
 
         if let Command::HidSendReport(hid) = cmd.command_mut() {
             let car_media_clock = &mut self.car_media_clock;
@@ -608,11 +694,6 @@ impl CarManager {
             }
             let encoded = decoded.and_then(|t| phone.media_clock().encode_remote(t).map(|t| t.0));
             hid.timestamp = encoded;
-
-            if !self.overlay.on_hid_interact() {
-                cmd.respond_ok();
-                return;
-            }
         }
 
         if let Command::SetNightMode(mode) = cmd.command() {
@@ -664,7 +745,11 @@ impl CarManager {
                 ainfo!("Proxying car command {:?}", command0.clone());
 
                 let task = CarToIphoneCommandTask::new(phone, cmd, command);
-                peer.car_to_iphone_proxy.push_back(task);
+                self.iphone_peer
+                    .as_mut()
+                    .expect("iPhone peer missing")
+                    .car_to_iphone_proxy
+                    .push_back(task);
             }
         }
     }
@@ -694,9 +779,8 @@ impl CarManager {
                 self.overlay.force_keyframe();
                 cmd.respond_ok();
             }
-            Command::HidSendReport(_) => {
-                self.overlay.on_hid_interact();
-                // Generic UI interaction/clicked any button
+            Command::HidSendReport(hid) => {
+                self.on_hid_report(&hid.uuid, hid.hid_report.as_ref());
                 cmd.respond_ok();
             }
             Command::SetNightMode(v) => {

@@ -19,7 +19,7 @@ use catplay_util::{
 use log::{debug, error, info};
 use tokio::sync::Mutex as TokioMutex;
 
-use crate::proxy_rpc::{CarManager, CarPlayRxSession, TxAdapter, TxAdapterOp};
+use crate::proxy_rpc::{CarManager, CarPlayRxSession, PhoneLink, PhoneRequest, TxAdapter, TxAdapterOp};
 
 pub struct ProdGadgetConfig {
     pub homekit_rx: HomekitStorageRef,
@@ -53,6 +53,8 @@ pub struct ProdGadget {
 
     last_tx: Arc<Mutex<Option<ProdGadgetSession>>>,
     burst_wakeups: bool,
+
+    phone_requests: (mpsc::UnboundedSender<PhoneRequest>, mpsc::UnboundedReceiver<PhoneRequest>),
 }
 
 #[derive(Clone, PartialEq, Debug, thiserror::Error)]
@@ -112,6 +114,7 @@ impl ProdGadget {
                 pending_transmitter: Default::default(),
                 last_tx: Default::default(),
                 burst_wakeups: false,
+                phone_requests: mpsc::unbounded(),
             },
             Ok(ProdGadgetState::Initial),
         )
@@ -153,6 +156,7 @@ impl EventSleeper for ProdGadget {
             self.tx,
             // self.rx_usb,
             self.rx,
+            self.phone_requests.1,
             deadline_after(fallback)
         )
     }
@@ -261,9 +265,25 @@ impl Reconcilable for ProdGadget {
             let proxy_chan = mpsc::unbounded();
             let car_state = ProdGadgetSession { proxy_tx: proxy_chan.0 };
 
-            let transmitter2 = CarManager::new(transmitter, proxy_chan.1, self.cfg.persist_dir.clone());
+            let picker = PhoneLink {
+                phones: rx.child_mut().phones(),
+                requests: self.phone_requests.0.clone(),
+                calling: rx.child_mut().calling(),
+                bt_name: self.cfg.bt_name.clone(),
+            };
+            let transmitter2 = CarManager::new(transmitter, proxy_chan.1, self.cfg.persist_dir.clone(), picker);
             transmitter2.await.expect("TODO").background();
             self.last_tx.lock().unwrap().replace(car_state);
+            // A disconnect asked for on the last car's screen does not carry over. This car starts like a fresh boot
+            rx.child_mut().resume();
+        }
+
+        if let Some(request) = self.phone_requests.1.take() {
+            match request {
+                PhoneRequest::Select(addr) => rx.child_mut().select_phone(addr),
+                PhoneRequest::Disconnect => rx.child_mut().disconnect_phone(),
+                PhoneRequest::Forget { addr, connected } => rx.child_mut().forget_phone(addr, connected),
+            }
         }
 
         // TODO: this doesn't properly go back to `blocked` after transmit session is closed

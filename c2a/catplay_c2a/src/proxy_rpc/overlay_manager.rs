@@ -1,6 +1,6 @@
 use super::proxy_screen::ScreenProxyOp;
 use crate::{
-    proxy_rpc::OverlayPolicyDefault,
+    proxy_rpc::{InputEvent, OverlayPolicyDefault, PickerAction},
     ui::{UiRenderer, UiResult, UiState},
 };
 use catplay_carplay::{
@@ -49,7 +49,7 @@ pub struct OverlayManager {
 }
 
 impl OverlayManager {
-    pub fn new(width: u32, height: u32, fps: u32, dpi: f32, persist_dir: Option<PathBuf>) -> Self {
+    pub fn new(width: u32, height: u32, fps: u32, dpi: f32, persist_dir: Option<PathBuf>, policy: OverlayPolicyDefault) -> Self {
         Self {
             width,
             height,
@@ -69,7 +69,7 @@ impl OverlayManager {
 
             renderer: None,
 
-            policy: OverlayPolicyDefault::new(),
+            policy,
             lazy_screen: None,
         }
     }
@@ -106,8 +106,12 @@ impl OverlayManager {
         }
     }
 
-    pub fn on_hid_interact(&mut self) -> bool {
-        self.policy.on_hid_interact()
+    pub fn on_input(&mut self, events: Option<&[InputEvent]>) -> InputResult {
+        self.policy.on_input(events)
+    }
+
+    pub fn policy_mut(&mut self) -> &mut OverlayPolicyDefault {
+        &mut self.policy
     }
 
     fn clear_render_queue(&mut self) {
@@ -329,5 +333,13 @@ pub trait OverlayPolicy: EventReconciler<Error = ()> + EventSleeper {
 
     fn overlay(&mut self) -> Option<UiState>;
 
-    fn on_hid_interact(&mut self) -> bool;
+    /// Handles a HID report from the car. `events` is what the driver did, or `None` when the report is not
+    /// understood and the car has no other control to press things with.
+    fn on_input(&mut self, events: Option<&[InputEvent]>) -> InputResult;
+}
+
+pub struct InputResult {
+    /// Whether the report is for the phone. False when a CatPlay screen took it.
+    pub forward: bool,
+    pub action: Option<PickerAction>,
 }

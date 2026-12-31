@@ -1,4 +1,5 @@
 mod iap2_session;
+mod paging;
 #[cfg(feature = "usb")]
 mod server;
 mod server_wireless;

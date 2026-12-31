@@ -58,7 +58,8 @@ impl UiRenderer {
         if reset {
             self.fb.reset(self.width, self.height, self.dpi);
         }
-        self.fb.execute(&state.as_ops())?;
+        self.fb
+            .execute(&state.as_ops(self.width, self.height, self.dpi))?;
         self.last_state = state;
         Ok(())
     }
@@ -281,7 +282,7 @@ fn test_rendered_frame_can_be_serialized_by_transmitter() {
 }
 
 #[test]
-fn test_waiting_for_connection_keyframe_cache_cycle() {
+fn test_picker_keyframe_cache_cycle() {
     use catplay_tracing::logger::setup_test_logger;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -294,16 +295,28 @@ fn test_waiting_for_connection_keyframe_cache_cycle() {
     let persist_dir = std::env::temp_dir().join(format!("catplay-ui-cache-test-{}-{unique}", std::process::id()));
     std::fs::create_dir(&persist_dir).unwrap();
 
+    // The picker as it is at every start: nothing chosen yet and no phone on its way
+    let picker = UiState::Picker {
+        rows: vec![crate::ui::PickerRow {
+            label: "Phone".into(),
+            note: String::new(),
+            buttons: vec!["Forget".into()],
+        }],
+        back: None,
+        cursor: None,
+        hint: String::new(),
+    };
+
     let mut renderer = UiRenderer::new(1920, 720, 60, 168.0, Some(persist_dir.clone())).unwrap();
     renderer
-        .render_and_encode_frame(UiState::WaitingForConnection, Duration::ZERO, false)
+        .render_and_encode_frame(picker.clone(), Duration::ZERO, false)
         .unwrap();
 
-    let cache_file = persist_dir.join("catplay_welcome.h264");
+    let cache_file = persist_dir.join("catplay_picker.h264");
     assert!(cache_file.exists());
 
     renderer
-        .render_and_encode_frame(UiState::WaitingForConnection, Duration::ZERO, false)
+        .render_and_encode_frame(picker, Duration::ZERO, false)
         .unwrap();
 
     let _ = std::fs::remove_file(cache_file);
